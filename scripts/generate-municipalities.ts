@@ -4,22 +4,39 @@ import { feature } from 'topojson-client';
 import type { Topology } from 'topojson-specification';
 import { PREFECTURE_TO_REGION } from '../lib/quiz/municipality-data';
 
-const topoPath = path.join(process.cwd(), 'public', 'japan-municipalities.topojson');
-const topology = JSON.parse(fs.readFileSync(topoPath, 'utf-8')) as Topology;
-const objKey = Object.keys(topology.objects)[0];
+const topoDir = path.join(process.cwd(), 'public', 'maps', 'municipalities');
+const topoFiles = fs
+  .readdirSync(topoDir)
+  .filter((name) => name.endsWith('.topojson'))
+  .sort((a, b) => a.localeCompare(b));
 
-const geojson = feature(topology, topology.objects[objKey] as Parameters<typeof feature>[1]) as GeoJSON.FeatureCollection;
 const seen = new Set<string>();
 const municipalities: Array<{ code: string; name: string; prefecture: string; region: string }> = [];
 
-for (const f of geojson.features) {
-  const code = (f.properties as Record<string, string>)?.code;
-  if (!code || seen.has(code)) continue;
-  seen.add(code);
-  const name = (f.properties as Record<string, string>)?.nam_ja ?? '';
-  const prefecture = (f.properties as Record<string, string>)?.pref_ja ?? '';
-  const region = PREFECTURE_TO_REGION[prefecture] ?? '不明';
-  municipalities.push({ code, name, prefecture, region });
+// Note: The split TopoJSON files exclude null-only geometries, so the two
+// `所属未定地` entries (`30000` in 和歌山県, `40000` in 福岡県) that have no
+// polygon geometry cannot be rendered on Mode D maps and are omitted here.
+for (const fileName of topoFiles) {
+  const topoPath = path.join(topoDir, fileName);
+  const topology = JSON.parse(fs.readFileSync(topoPath, 'utf-8')) as Topology;
+  const geomCollection = Object.values(topology.objects)[0];
+  if (!geomCollection) continue;
+
+  const geojson = feature(
+    topology,
+    geomCollection as Parameters<typeof feature>[1],
+  ) as GeoJSON.FeatureCollection;
+
+  for (const f of geojson.features) {
+    const props = f.properties;
+    const code = typeof props?.code === 'string' ? props.code : undefined;
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const name = typeof props?.nam_ja === 'string' ? props.nam_ja : '';
+    const prefecture = typeof props?.pref_ja === 'string' ? props.pref_ja : '';
+    const region = PREFECTURE_TO_REGION[prefecture] ?? '不明';
+    municipalities.push({ code, name, prefecture, region });
+  }
 }
 
 municipalities.sort((a, b) => a.code.localeCompare(b.code));
