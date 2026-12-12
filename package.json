@@ -21,6 +21,7 @@
     "type-check": "tsc --noEmit",
     "drizzle-kit": "drizzle-kit",
     "db:bootstrap": "drizzle-kit migrate && tsx scripts/sync-municipality-master.ts --keep-seed-names && tsx scripts/import-municipality-kana.ts",
+    "compact:municipality-topojson": "node scripts/compact-municipality-topojson.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
