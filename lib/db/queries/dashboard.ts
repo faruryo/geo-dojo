@@ -1,6 +1,6 @@
 import { db } from '@/lib/db';
 import { municipalityQuizResults, municipalityMaster } from '@/lib/db/schema';
-import { eq, sql, and, lt, count, inArray } from 'drizzle-orm';
+import { eq, sql, and, lt, inArray, isNotNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   getJSTToday,
@@ -20,147 +20,197 @@ import {
   getMasterPoolSize,
   getClearedDistinctSql,
   getFilterCondSql,
+  clearMasterPoolSizeCache,
 } from './sql-helpers';
 
-interface ModeACountResult extends Record<string, unknown> {
-  total_a?: number;
-  correct_a?: number;
+export interface ModeCompletionData {
+  clearedCount: number;
+  totalMunicipalities: number;
+  coverageRate: number;
 }
 
-async function fetchModeAQuestionCounts(
-  userId: string,
-  cutoffDate?: Date,
-): Promise<{ totalA: number; correctA: number }> {
-  const cutoffClause = cutoffDate
-    ? sql`AND answered_at < ${cutoffDate.toISOString()}::timestamptz`
-    : sql``;
-
-  const result = await db.execute<ModeACountResult>(sql`
-    WITH mode_a_events AS (
-      SELECT
-        answered_at,
-        municipality_name,
-        is_correct,
-        CASE
-          WHEN answered_at - LAG(answered_at) OVER (
-            PARTITION BY municipality_name ORDER BY answered_at
-          ) <= INTERVAL '2 seconds' THEN 0
-          ELSE 1
-        END AS is_new_group
-      FROM municipality_quiz_results
-      WHERE user_id = ${userId}::uuid AND mode = 'A' ${cutoffClause}
-    ),
-    mode_a_groups AS (
-      SELECT
-        municipality_name,
-        is_correct,
-        SUM(is_new_group) OVER (
-          PARTITION BY municipality_name ORDER BY answered_at
-        ) AS group_id
-      FROM mode_a_events
-    ),
-    mode_a_aggregated AS (
-      SELECT
-        municipality_name,
-        group_id,
-        bool_and(is_correct) AS is_correct
-      FROM mode_a_groups
-      GROUP BY municipality_name, group_id
-    )
-    SELECT
-      COALESCE(COUNT(*), 0)::int AS total_a,
-      COALESCE(COUNT(*) FILTER (WHERE is_correct), 0)::int AS correct_a
-    FROM mode_a_aggregated
-  `);
-
-  const rows = Array.from(result);
-  const first = rows[0] as { total_a?: number; correct_a?: number } | undefined;
-  return {
-    totalA: Number(first?.total_a ?? 0),
-    correctA: Number(first?.correct_a ?? 0),
-  };
+interface ConsolidatedSummaryRow {
+  totalNonA: number;
+  correctNonA: number;
+  prevTotalNonA: number;
+  prevCorrectNonA: number;
+  studied: number;
+  prevStudied: number;
+  cleared: number;
+  prevCleared: number;
+  modeDCleared: number;
+  prevModeDCleared: number;
 }
 
-async function fetchNonAModeCounts(
+function buildClearedSlotsSql(extraCond?: ReturnType<typeof sql>) {
+  const suffix = extraCond ? sql` AND ${extraCond}` : sql``;
+  const isCorrect = eq(municipalityQuizResults.isCorrect, true);
+  const hasMaster = isNotNull(municipalityMaster.code);
+  return sql<number>`
+    COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityCode})) FILTER (WHERE ${isCorrect} AND ${hasMaster} AND ${municipalityQuizResults.mode} = 'D'${suffix}), 0)::int
+    + COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityName})) FILTER (WHERE ${isCorrect} AND ${hasMaster} AND ${municipalityQuizResults.mode} = 'A' AND ${textModePoolSql}${suffix}), 0)::int
+    + COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityName} || '::' || ${municipalityQuizResults.prefecture})) FILTER (WHERE ${isCorrect} AND ${hasMaster} AND (${municipalityQuizResults.mode} = 'B' OR ${municipalityQuizResults.mode} = 'C') AND ${textModePoolSql}${suffix}), 0)::int
+  `;
+}
+
+async function fetchConsolidatedSummaryRow(
   userId: string,
-  cutoffDate?: Date,
-): Promise<{ totalNonA: number; correctNonA: number }> {
-  const conditions = [
-    eq(municipalityQuizResults.userId, userId),
-    sql`${municipalityQuizResults.mode} != 'A'`,
-  ];
-  if (cutoffDate) {
-    conditions.push(lt(municipalityQuizResults.answeredAt, cutoffDate));
-  }
+  todayStart: Date,
+): Promise<ConsolidatedSummaryRow> {
+  const isNonA = sql`${municipalityQuizResults.mode} != 'A'`;
+  const isCorrect = eq(municipalityQuizResults.isCorrect, true);
+  const isPrev = lt(municipalityQuizResults.answeredAt, todayStart);
+  const hasMaster = isNotNull(municipalityMaster.code);
+  const isModeD = eq(municipalityQuizResults.mode, 'D');
 
   const [row] = await db
     .select({
-      total: count(),
-      correct: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${municipalityQuizResults.isCorrect} = true), 0)`,
+      totalNonA: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isNonA}), 0)::int`,
+      correctNonA: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isNonA} AND ${isCorrect}), 0)::int`,
+      prevTotalNonA: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isNonA} AND ${isPrev}), 0)::int`,
+      prevCorrectNonA: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isNonA} AND ${isCorrect} AND ${isPrev}), 0)::int`,
+      studied: sql<number>`COUNT(DISTINCT ${municipalityQuizResults.municipalityCode})::int`,
+      prevStudied: sql<number>`COUNT(DISTINCT ${municipalityQuizResults.municipalityCode}) FILTER (WHERE ${isPrev})::int`,
+      cleared: buildClearedSlotsSql(),
+      prevCleared: buildClearedSlotsSql(isPrev),
+      modeDCleared: sql<number>`COALESCE(COUNT(DISTINCT ${municipalityQuizResults.municipalityCode}) FILTER (WHERE ${isCorrect} AND ${hasMaster} AND ${isModeD}), 0)::int`,
+      prevModeDCleared: sql<number>`COALESCE(COUNT(DISTINCT ${municipalityQuizResults.municipalityCode}) FILTER (WHERE ${isCorrect} AND ${hasMaster} AND ${isModeD} AND ${isPrev}), 0)::int`,
     })
     .from(municipalityQuizResults)
-    .where(and(...conditions));
+    .leftJoin(
+      municipalityMaster,
+      eq(municipalityMaster.code, municipalityQuizResults.municipalityCode),
+    )
+    .where(eq(municipalityQuizResults.userId, userId));
+
+  if (!row) {
+    return {
+      totalNonA: 0,
+      correctNonA: 0,
+      prevTotalNonA: 0,
+      prevCorrectNonA: 0,
+      studied: 0,
+      prevStudied: 0,
+      cleared: 0,
+      prevCleared: 0,
+      modeDCleared: 0,
+      prevModeDCleared: 0,
+    };
+  }
 
   return {
-    totalNonA: Number(row?.total ?? 0),
-    correctNonA: Number(row?.correct ?? 0),
+    totalNonA: Number(row.totalNonA),
+    correctNonA: Number(row.correctNonA),
+    prevTotalNonA: Number(row.prevTotalNonA),
+    prevCorrectNonA: Number(row.prevCorrectNonA),
+    studied: Number(row.studied),
+    prevStudied: Number(row.prevStudied),
+    cleared: Number(row.cleared),
+    prevCleared: Number(row.prevCleared),
+    modeDCleared: Number(row.modeDCleared),
+    prevModeDCleared: Number(row.prevModeDCleared),
   };
 }
 
-async function fetchCurrentSummaryCounts(userId: string) {
-  return Promise.all([
-    db
-      .select({
-        value: sql<number>`COUNT(DISTINCT ${municipalityQuizResults.municipalityCode})`,
-      })
-      .from(municipalityQuizResults)
-      .where(eq(municipalityQuizResults.userId, userId)),
-    db
-      .select({
-        value: sql<number>`
-          COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityCode})) FILTER (WHERE ${municipalityQuizResults.mode} = 'D'), 0)
-          + COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityName})) FILTER (WHERE ${municipalityQuizResults.mode} = 'A' AND ${textModePoolSql}), 0)
-          + COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityName} || '::' || ${municipalityQuizResults.prefecture})) FILTER (WHERE (${municipalityQuizResults.mode} = 'B' OR ${municipalityQuizResults.mode} = 'C') AND ${textModePoolSql}), 0)
-        `,
-      })
-      .from(municipalityQuizResults)
-      .innerJoin(municipalityMaster, eq(municipalityMaster.code, municipalityQuizResults.municipalityCode))
-      .where(
-        and(
-          eq(municipalityQuizResults.userId, userId),
-          eq(municipalityQuizResults.isCorrect, true),
-        ),
-      ),
-    getMasterPoolSize('all'),
-  ]);
+async function fetchModeAHistoryRows(userId: string, asOf?: Date): Promise<ModeAHistoryRow[]> {
+  const modeAWhere = [
+    eq(municipalityQuizResults.userId, userId),
+    eq(municipalityQuizResults.mode, 'A'),
+  ];
+  if (asOf) {
+    modeAWhere.push(lt(municipalityQuizResults.answeredAt, asOf));
+  }
+  return db
+    .select({
+      municipalityName: municipalityQuizResults.municipalityName,
+      answeredAt: municipalityQuizResults.answeredAt,
+      isCorrect: municipalityQuizResults.isCorrect,
+    })
+    .from(municipalityQuizResults)
+    .where(and(...modeAWhere))
+    .orderBy(municipalityQuizResults.answeredAt);
 }
 
-async function fetchPrevSummaryCounts(userId: string) {
-  const todayStart = getJSTStartOfToday();
-  const prevCondition = and(
-    eq(municipalityQuizResults.userId, userId),
-    lt(municipalityQuizResults.answeredAt, todayStart),
-  );
+function countCityModeAQuestions(
+  cityRows: readonly ModeAHistoryRow[],
+): { totalA: number; correctA: number } {
+  if (cityRows.length === 0) return { totalA: 0, correctA: 0 };
 
-  return Promise.all([
-    db
-      .select({
-        value: sql<number>`COUNT(DISTINCT ${municipalityQuizResults.municipalityCode})`,
-      })
-      .from(municipalityQuizResults)
-      .where(prevCondition),
-    db
-      .select({
-        value: sql<number>`
-          COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityCode})) FILTER (WHERE ${municipalityQuizResults.mode} = 'D'), 0)
-          + COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityName})) FILTER (WHERE ${municipalityQuizResults.mode} = 'A' AND ${textModePoolSql}), 0)
-          + COALESCE(COUNT(DISTINCT (${municipalityQuizResults.mode} || ':' || ${municipalityQuizResults.municipalityName} || '::' || ${municipalityQuizResults.prefecture})) FILTER (WHERE (${municipalityQuizResults.mode} = 'B' OR ${municipalityQuizResults.mode} = 'C') AND ${textModePoolSql}), 0)
-        `,
-      })
-      .from(municipalityQuizResults)
-      .innerJoin(municipalityMaster, eq(municipalityMaster.code, municipalityQuizResults.municipalityCode))
-      .where(and(prevCondition, eq(municipalityQuizResults.isCorrect, true))),
-  ]);
+  let totalA = 1;
+  let correctA = 0;
+  let prevRow = cityRows[0];
+  let groupCorrect = prevRow.isCorrect;
+
+  for (const row of cityRows.slice(1)) {
+    if (isSameModeAQuestion(row, prevRow)) {
+      groupCorrect = groupCorrect && row.isCorrect;
+    } else {
+      correctA += groupCorrect ? 1 : 0;
+      totalA += 1;
+      groupCorrect = row.isCorrect;
+    }
+    prevRow = row;
+  }
+
+  correctA += groupCorrect ? 1 : 0;
+  return { totalA, correctA };
+}
+
+/**
+ * Mode A の回答履歴（answeredAt 昇順）から、同一市名かつ直前レコードから 2000ms 以内の
+ * 連続回答を 1 問に正規化して出題数と全県正解数を返す純粋集計関数。
+ */
+export function countModeAQuestions(
+  rows: readonly ModeAHistoryRow[],
+): { totalA: number; correctA: number } {
+  if (rows.length === 0) return { totalA: 0, correctA: 0 };
+
+  const byCity = new Map<string, ModeAHistoryRow[]>();
+  for (const row of rows) {
+    const list = byCity.get(row.municipalityName);
+    if (list) {
+      list.push(row);
+    } else {
+      byCity.set(row.municipalityName, [row]);
+    }
+  }
+
+  let totalA = 0;
+  let correctA = 0;
+  for (const cityRows of byCity.values()) {
+    const counted = countCityModeAQuestions(cityRows);
+    totalA += counted.totalA;
+    correctA += counted.correctA;
+  }
+
+  return { totalA, correctA };
+}
+
+/**
+ * クリア済み Mode A 市名集合を、マスタ代表難易度マップに照合して難易度別の件数マップへ集計する純粋関数。
+ */
+export function aggregateModeARepDifficultyCounts(
+  cityNames: Iterable<string>,
+  repDifficulties: ReadonlyMap<string, string>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const name of cityNames) {
+    const diff = repDifficulties.get(name);
+    if (!diff) continue;
+    counts.set(diff, (counts.get(diff) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function countKnownModeACities(
+  cityNames: ReadonlySet<string>,
+  repDifficulties: ReadonlyMap<string, string>,
+): number {
+  let matched = 0;
+  for (const name of cityNames) {
+    if (repDifficulties.has(name)) matched += 1;
+  }
+  return matched;
 }
 
 interface SummaryCalculationInput {
@@ -193,64 +243,86 @@ function calculateSummarySnapshot(data: SummaryCalculationInput) {
   };
 }
 
+function buildModeCompletion(clearedCount: number, totalMunicipalities: number): ModeCompletionData {
+  return serialize({
+    clearedCount,
+    totalMunicipalities,
+    coverageRate: totalMunicipalities > 0 ? clearedCount / totalMunicipalities : 0,
+  });
+}
+
 /**
- * ダッシュボード サマリ。認証非依存（userId 引数）。
+ * ダッシュボード サマリと Mode A / Mode D 制覇進捗を 2 SQL（warm cache）で一括取得する内部ヘルパー。
  */
-export async function getDashboardSummaryData(userId: string) {
+export async function getDashboardSummaryWithCompletions(userId: string) {
   const todayStart = getJSTStartOfToday();
 
-  const [
-    modeACurrent,
-    nonACurrent,
-    modeAPrev,
-    nonAPrev,
-    [studiedRow, clearedRow, totalSlots],
-    [prevStudiedRow, prevClearedRow],
-    compA,
-    prevCompA,
-    compD,
-    prevCompD,
-  ] = await Promise.all([
-    fetchModeAQuestionCounts(userId),
-    fetchNonAModeCounts(userId),
-    fetchModeAQuestionCounts(userId, todayStart),
-    fetchNonAModeCounts(userId, todayStart),
-    fetchCurrentSummaryCounts(userId),
-    fetchPrevSummaryCounts(userId),
-    getCompletionByModeData(userId, { mode: 'A', region: '全国' }),
-    getCompletionByModeData(userId, { mode: 'A', region: '全国', asOf: todayStart }),
-    getCompletionByModeData(userId, { mode: 'D', region: '全国' }),
-    getCompletionByModeData(userId, { mode: 'D', region: '全国', asOf: todayStart }),
+  const [summaryRow, modeARows, totalSlots, totalSlotsD, modeAMetadata] = await Promise.all([
+    fetchConsolidatedSummaryRow(userId, todayStart),
+    fetchModeAHistoryRows(userId),
+    getMasterPoolSize('all'),
+    getMasterPoolSize('D', '全国'),
+    fetchModeACityMetadata(),
   ]);
+
+  const todayStartMs = todayStart.getTime();
+  const prevModeARows = modeARows.filter((r) => r.answeredAt.getTime() < todayStartMs);
+
+  const modeACurrent = countModeAQuestions(modeARows);
+  const modeAPrev = countModeAQuestions(prevModeARows);
+
+  const clearedACurrent = getModeAClearedCityNames(modeARows, modeAMetadata.expectedCounts);
+  const clearedAPrev = getModeAClearedCityNames(prevModeARows, modeAMetadata.expectedCounts);
+
+  const totalSlotsA = modeAMetadata.repDifficulties.size;
+  const modeAClearedCount = countKnownModeACities(clearedACurrent, modeAMetadata.repDifficulties);
+  const prevModeAClearedCount = countKnownModeACities(clearedAPrev, modeAMetadata.repDifficulties);
+
+  const completionA = buildModeCompletion(modeAClearedCount, totalSlotsA);
+  const completionD = buildModeCompletion(summaryRow.modeDCleared, totalSlotsD);
+  const prevConquestRateA = totalSlotsA > 0 ? prevModeAClearedCount / totalSlotsA : 0;
+  const prevConquestRateD = totalSlotsD > 0 ? summaryRow.prevModeDCleared / totalSlotsD : 0;
 
   const current = calculateSummarySnapshot({
     totalA: modeACurrent.totalA,
     correctA: modeACurrent.correctA,
-    totalNonA: nonACurrent.totalNonA,
-    correctNonA: nonACurrent.correctNonA,
-    studied: studiedRow[0].value,
-    cleared: clearedRow[0].value,
+    totalNonA: summaryRow.totalNonA,
+    correctNonA: summaryRow.correctNonA,
+    studied: summaryRow.studied,
+    cleared: summaryRow.cleared,
     totalSlots,
-    conquestRateA: compA.coverageRate,
-    conquestRateD: compD.coverageRate,
+    conquestRateA: completionA.coverageRate,
+    conquestRateD: completionD.coverageRate,
   });
 
   const prev = calculateSummarySnapshot({
     totalA: modeAPrev.totalA,
     correctA: modeAPrev.correctA,
-    totalNonA: nonAPrev.totalNonA,
-    correctNonA: nonAPrev.correctNonA,
-    studied: prevStudiedRow[0].value,
-    cleared: prevClearedRow[0].value,
+    totalNonA: summaryRow.prevTotalNonA,
+    correctNonA: summaryRow.prevCorrectNonA,
+    studied: summaryRow.prevStudied,
+    cleared: summaryRow.prevCleared,
     totalSlots,
-    conquestRateA: prevCompA.coverageRate,
-    conquestRateD: prevCompD.coverageRate,
+    conquestRateA: prevConquestRateA,
+    conquestRateD: prevConquestRateD,
   });
 
-  return serialize({
-    ...current,
-    prev,
-  });
+  return {
+    summary: serialize({
+      ...current,
+      prev,
+    }),
+    completionA,
+    completionD,
+  };
+}
+
+/**
+ * ダッシュボード サマリ。認証非依存（userId 引数）。
+ */
+export async function getDashboardSummaryData(userId: string) {
+  const { summary } = await getDashboardSummaryWithCompletions(userId);
+  return summary;
 }
 
 type TrendPeriod = '7d' | '30d' | 'all';
@@ -381,23 +453,79 @@ function formatTrendResult(dateMap: Map<string, Map<string, { correct: number; t
   });
 }
 
+interface ModeACityMetadata {
+  expectedCounts: Map<string, number>;
+  repDifficulties: Map<string, string>;
+  totalRepCounts: Map<string, number>;
+}
+
+interface MasterCountsByDifficulty {
+  fullMap: Map<string, { cnt: number; cntExcluded: number; cntDistinctExcluded: number }>;
+  dedupMap: Map<string, { cnt: number; cntExcluded: number }>;
+}
+
+let modeACityMetadataCache: Promise<ModeACityMetadata> | null = null;
+const modeARegionRepCache = new Map<
+  string,
+  Promise<{ repDifficulties: Map<string, string>; totalRepCounts: Map<string, number> }>
+>();
+const masterCountsByDifficultyCache = new Map<string, Promise<MasterCountsByDifficulty>>();
+
+/**
+ * テスト用に静的 municipality_master メモ化キャッシュをすべてリセットする。
+ */
+export function clearMasterQueryCache(): void {
+  modeACityMetadataCache = null;
+  modeARegionRepCache.clear();
+  masterCountsByDifficultyCache.clear();
+  clearMasterPoolSizeCache();
+}
+
+function fetchModeACityMetadata(): Promise<ModeACityMetadata> {
+  if (modeACityMetadataCache) return modeACityMetadataCache;
+
+  const promise = db
+    .execute<{ name: string; expected_count: number; rep_difficulty: string }>(sql`
+      SELECT
+        name,
+        COUNT(DISTINCT prefecture)::int AS expected_count,
+        CASE
+          WHEN bool_or(difficulty = 'expert') THEN 'expert'
+          WHEN bool_or(difficulty = 'hard') THEN 'hard'
+          WHEN bool_or(difficulty = 'medium') THEN 'medium'
+          ELSE 'easy'
+        END AS rep_difficulty
+      FROM municipality_master
+      WHERE difficulty IN ('easy', 'medium', 'hard', 'expert')
+        AND ${notSameNameSql}
+        AND ${notTokyoSpecialWardSql}
+      GROUP BY name
+    `)
+    .then((rows) => {
+      const expectedCounts = new Map<string, number>();
+      const repDifficulties = new Map<string, string>();
+      const totalRepCounts = new Map<string, number>();
+      for (const r of Array.from(rows)) {
+        const name = String(r.name);
+        const diff = String(r.rep_difficulty);
+        expectedCounts.set(name, Number(r.expected_count));
+        repDifficulties.set(name, diff);
+        totalRepCounts.set(diff, (totalRepCounts.get(diff) ?? 0) + 1);
+      }
+      return { expectedCounts, repDifficulties, totalRepCounts };
+    })
+    .catch((err) => {
+      modeACityMetadataCache = null;
+      throw err;
+    });
+
+  modeACityMetadataCache = promise;
+  return promise;
+}
+
 async function fetchModeACanonicalRepDifficulties(): Promise<Map<string, string>> {
-  const rows = await db.execute<{ name: string; rep_difficulty: string }>(sql`
-    SELECT
-      name,
-      CASE
-        WHEN bool_or(difficulty = 'expert') THEN 'expert'
-        WHEN bool_or(difficulty = 'hard') THEN 'hard'
-        WHEN bool_or(difficulty = 'medium') THEN 'medium'
-        ELSE 'easy'
-      END AS rep_difficulty
-    FROM municipality_master
-    WHERE difficulty IN ('easy', 'medium', 'hard', 'expert')
-      AND ${notSameNameSql}
-      AND ${notTokyoSpecialWardSql}
-    GROUP BY name
-  `);
-  return new Map(Array.from(rows).map((r) => [String(r.name), String(r.rep_difficulty)]));
+  const { repDifficulties } = await fetchModeACityMetadata();
+  return repDifficulties;
 }
 
 export async function getAccuracyTrendData(
@@ -488,7 +616,14 @@ function calculateDiffTotals(
   return { diffTotals, totalAllSlots };
 }
 
-async function fetchMasterCountsByDifficulty(useRegion: boolean, region: string) {
+async function fetchMasterCountsByDifficulty(
+  useRegion: boolean,
+  region: string,
+): Promise<MasterCountsByDifficulty> {
+  const cacheKey = useRegion ? region : '全国';
+  const cached = masterCountsByDifficultyCache.get(cacheKey);
+  if (cached) return cached;
+
   const masterWhere = [
     sql`${municipalityMaster.difficulty} IN ('easy', 'medium', 'hard', 'expert')`,
   ];
@@ -496,43 +631,44 @@ async function fetchMasterCountsByDifficulty(useRegion: boolean, region: string)
     masterWhere.push(eq(municipalityMaster.region, region));
   }
 
-  const [fullRows, dedupRows] = await Promise.all([
-    db
-      .select({
-        difficulty: municipalityMaster.difficulty,
-        cnt: sql<number>`COUNT(*)`,
-        cntExcluded: sql<number>`COUNT(*) FILTER (WHERE ${notSameNameSql})`,
-        cntDistinctExcluded: sql<number>`COUNT(DISTINCT ${municipalityMaster.name}) FILTER (WHERE ${notSameNameSql} AND ${notTokyoSpecialWardSql})`,
-      })
-      .from(municipalityMaster)
-      .where(and(...masterWhere))
-      .groupBy(municipalityMaster.difficulty),
-    db
-      .select({
-        difficulty: municipalityMaster.difficulty,
-        cnt: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture}))`,
-        cntExcluded: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture})) FILTER (WHERE ${textModePoolSql})`,
-      })
-      .from(municipalityMaster)
-      .where(and(...masterWhere))
-      .groupBy(municipalityMaster.difficulty),
-  ]);
+  const promise = db
+    .select({
+      difficulty: municipalityMaster.difficulty,
+      cnt: sql<number>`COUNT(*)`,
+      cntExcluded: sql<number>`COUNT(*) FILTER (WHERE ${notSameNameSql})`,
+      cntDistinctExcluded: sql<number>`COUNT(DISTINCT ${municipalityMaster.name}) FILTER (WHERE ${notSameNameSql} AND ${notTokyoSpecialWardSql})`,
+      dedupCnt: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture}))`,
+      dedupCntExcluded: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture})) FILTER (WHERE ${textModePoolSql})`,
+    })
+    .from(municipalityMaster)
+    .where(and(...masterWhere))
+    .groupBy(municipalityMaster.difficulty)
+    .then((rows) => {
+      const fullMap = new Map(
+        rows.map((r) => [
+          r.difficulty,
+          {
+            cnt: Number(r.cnt),
+            cntExcluded: Number(r.cntExcluded),
+            cntDistinctExcluded: Number(r.cntDistinctExcluded),
+          },
+        ]),
+      );
+      const dedupMap = new Map(
+        rows.map((r) => [
+          r.difficulty,
+          { cnt: Number(r.dedupCnt), cntExcluded: Number(r.dedupCntExcluded) },
+        ]),
+      );
+      return { fullMap, dedupMap };
+    })
+    .catch((err) => {
+      masterCountsByDifficultyCache.delete(cacheKey);
+      throw err;
+    });
 
-  const fullMap = new Map(
-    [...fullRows].map((r) => [
-      r.difficulty,
-      {
-        cnt: Number(r.cnt),
-        cntExcluded: Number(r.cntExcluded),
-        cntDistinctExcluded: Number(r.cntDistinctExcluded),
-      },
-    ]),
-  );
-  const dedupMap = new Map(
-    [...dedupRows].map((r) => [r.difficulty, { cnt: Number(r.cnt), cntExcluded: Number(r.cntExcluded) }]),
-  );
-
-  return { fullMap, dedupMap };
+  masterCountsByDifficultyCache.set(cacheKey, promise);
+  return promise;
 }
 
 async function fetchCompletionDenominators(
@@ -722,16 +858,6 @@ export async function getStreakData(userId: string) {
 
 const PROGRESS_DIFFICULTIES = ['easy', 'medium', 'hard', 'expert'] as const;
 
-interface RepDifficultyCountResult extends Record<string, unknown> {
-  rep_difficulty?: string;
-  cnt?: number;
-}
-
-interface ClearedRepDifficultyResult extends Record<string, unknown> {
-  rep_difficulty?: string;
-  cleared_cnt?: number;
-}
-
 export interface ModeAHistoryRow {
   municipalityName: string;
   answeredAt: Date;
@@ -788,12 +914,20 @@ export function getModeAClearedCityNames(
   return cleared;
 }
 
-async function fetchModeATotalRepCounts(regionCond: ReturnType<typeof sql>) {
-  return db.execute<RepDifficultyCountResult>(sql`
-    SELECT
-      rep_difficulty,
-      COUNT(*)::int AS cnt
-    FROM (
+async function fetchModeATotalRepCounts(
+  region: string,
+  useRegion: boolean,
+): Promise<{ repDifficulties: Map<string, string>; totalRepCounts: Map<string, number> }> {
+  if (!useRegion) {
+    const { repDifficulties, totalRepCounts } = await fetchModeACityMetadata();
+    return { repDifficulties, totalRepCounts };
+  }
+
+  const cached = modeARegionRepCache.get(region);
+  if (cached) return cached;
+
+  const promise = db
+    .execute<{ name: string; rep_difficulty: string }>(sql`
       SELECT
         name,
         CASE
@@ -806,92 +940,50 @@ async function fetchModeATotalRepCounts(regionCond: ReturnType<typeof sql>) {
       WHERE difficulty IN ('easy', 'medium', 'hard', 'expert')
         AND ${notSameNameSql}
         AND ${notTokyoSpecialWardSql}
-        ${regionCond}
+        AND name IN (SELECT name FROM municipality_master WHERE region = ${region})
       GROUP BY name
-    ) sub
-    GROUP BY rep_difficulty
-  `);
-}
+    `)
+    .then((rows) => {
+      const repDifficulties = new Map<string, string>();
+      const totalRepCounts = new Map<string, number>();
+      for (const r of Array.from(rows)) {
+        const name = String(r.name);
+        const diff = String(r.rep_difficulty);
+        repDifficulties.set(name, diff);
+        totalRepCounts.set(diff, (totalRepCounts.get(diff) ?? 0) + 1);
+      }
+      return { repDifficulties, totalRepCounts };
+    })
+    .catch((err) => {
+      modeARegionRepCache.delete(region);
+      throw err;
+    });
 
-async function fetchModeAClearedRepCounts(
-  clearedNameArray: string[],
-  regionCond: ReturnType<typeof sql>,
-): Promise<ClearedRepDifficultyResult[]> {
-  if (clearedNameArray.length === 0) return [];
-  const namesListSql = sql.join(
-    clearedNameArray.map((n) => sql`${n}`),
-    sql`, `,
-  );
-  return Array.from(
-    await db.execute<ClearedRepDifficultyResult>(sql`
-      SELECT
-        rep_difficulty,
-        COUNT(*)::int AS cleared_cnt
-      FROM (
-        SELECT
-          name,
-          CASE
-            WHEN bool_or(difficulty = 'expert') THEN 'expert'
-            WHEN bool_or(difficulty = 'hard') THEN 'hard'
-            WHEN bool_or(difficulty = 'medium') THEN 'medium'
-            ELSE 'easy'
-          END AS rep_difficulty
-        FROM municipality_master
-        WHERE difficulty IN ('easy', 'medium', 'hard', 'expert')
-          AND ${notSameNameSql}
-          AND ${notTokyoSpecialWardSql}
-          ${regionCond}
-          AND name IN (${namesListSql})
-        GROUP BY name
-      ) sub
-      GROUP BY rep_difficulty
-    `),
-  );
+  modeARegionRepCache.set(region, promise);
+  return promise;
 }
 
 async function fetchModeACityExpectedCounts(): Promise<Map<string, number>> {
-  const rows = await db.execute<{ name: string; cnt: number }>(sql`
-    SELECT name, COUNT(DISTINCT prefecture)::int AS cnt
-    FROM municipality_master
-    WHERE difficulty IN ('easy', 'medium', 'hard', 'expert')
-      AND ${notSameNameSql}
-      AND ${notTokyoSpecialWardSql}
-    GROUP BY name
-  `);
-  return new Map(Array.from(rows).map((r) => [String(r.name), Number(r.cnt)]));
+  const { expectedCounts } = await fetchModeACityMetadata();
+  return expectedCounts;
 }
 
 async function fetchModeARepCounts(
   userId: string,
-  regionCond: ReturnType<typeof sql>,
+  region: string,
+  useRegion: boolean,
   asOf?: Date,
 ) {
-  const modeAWhere = [
-    eq(municipalityQuizResults.userId, userId),
-    eq(municipalityQuizResults.mode, 'A'),
-  ];
-  if (asOf) {
-    modeAWhere.push(lt(municipalityQuizResults.answeredAt, asOf));
-  }
-
-  const [denominatorResult, modeARows, expectedCounts] = await Promise.all([
-    fetchModeATotalRepCounts(regionCond),
-    db
-      .select({
-        municipalityName: municipalityQuizResults.municipalityName,
-        answeredAt: municipalityQuizResults.answeredAt,
-        isCorrect: municipalityQuizResults.isCorrect,
-      })
-      .from(municipalityQuizResults)
-      .where(and(...modeAWhere))
-      .orderBy(municipalityQuizResults.answeredAt),
+  const [{ repDifficulties, totalRepCounts }, modeARows, expectedCounts] = await Promise.all([
+    fetchModeATotalRepCounts(region, useRegion),
+    fetchModeAHistoryRows(userId, asOf),
     fetchModeACityExpectedCounts(),
   ]);
 
   const clearedCityNames = getModeAClearedCityNames(modeARows, expectedCounts);
-  const clearedResult = await fetchModeAClearedRepCounts(Array.from(clearedCityNames), regionCond);
+  const clearedMap = aggregateModeARepDifficultyCounts(clearedCityNames, repDifficulties);
 
-  return { denominatorResult, clearedResult };
+  return { totalMap: totalRepCounts, clearedMap };
 }
 
 function buildProgressItems(
@@ -912,23 +1004,8 @@ function buildProgressItems(
   });
 }
 
-function buildModeARegionCond(region: string, useRegion: boolean) {
-  return useRegion
-    ? sql`AND name IN (SELECT name FROM municipality_master WHERE region = ${region})`
-    : sql``;
-}
-
 async function getModeADifficultyProgress(userId: string, region: string, useRegion: boolean) {
-  const regionCond = buildModeARegionCond(region, useRegion);
-  const { denominatorResult, clearedResult } = await fetchModeARepCounts(userId, regionCond);
-
-  const totalMap = new Map<string, number>(
-    Array.from(denominatorResult).map((r) => [String(r.rep_difficulty), Number(r.cnt ?? 0)]),
-  );
-  const clearedMap = new Map<string, number>(
-    Array.from(clearedResult).map((r) => [String(r.rep_difficulty), Number(r.cleared_cnt ?? 0)]),
-  );
-
+  const { totalMap, clearedMap } = await fetchModeARepCounts(userId, region, useRegion);
   return buildProgressItems(totalMap, clearedMap);
 }
 
@@ -975,11 +1052,10 @@ async function getAllModesDifficultyProgress(
   region: string,
   useRegion: boolean,
 ) {
-  const regionCond = buildModeARegionCond(region, useRegion);
   const masterRegionWhere = useRegion ? eq(municipalityMaster.region, region) : undefined;
 
   const [modeAResult, { fullMap, dedupMap }, bcClearedMap, dClearedRows] = await Promise.all([
-    fetchModeARepCounts(userId, regionCond),
+    fetchModeARepCounts(userId, region, useRegion),
     fetchMasterCountsByDifficulty(useRegion, region),
     fetchBCClearedByUnitDifficulty(userId, ['B', 'C'], region, useRegion),
     db
@@ -1006,12 +1082,8 @@ async function getAllModesDifficultyProgress(
       .groupBy(municipalityMaster.difficulty),
   ]);
 
-  const modeATotalMap = new Map<string, number>(
-    Array.from(modeAResult.denominatorResult).map((r) => [String(r.rep_difficulty), Number(r.cnt ?? 0)]),
-  );
-  const modeAClearedMap = new Map<string, number>(
-    Array.from(modeAResult.clearedResult).map((r) => [String(r.rep_difficulty), Number(r.cleared_cnt ?? 0)]),
-  );
+  const modeATotalMap = modeAResult.totalMap;
+  const modeAClearedMap = modeAResult.clearedMap;
   const dClearedMap = new Map<string, number>(
     dClearedRows.map((r) => [String(r.difficulty), Number(r.clearedCount)]),
   );
@@ -1109,15 +1181,10 @@ export async function getCompletionByModeData(
   const useRegion = Boolean(region && region !== '全国');
 
   if (mode === 'A') {
-    const regionCondSql = buildModeARegionCond(region, useRegion);
-    const { denominatorResult, clearedResult } = await fetchModeARepCounts(userId, regionCondSql, asOf);
-    const clearedCount = clearedResult.reduce((sum, r) => sum + Number(r.cleared_cnt ?? 0), 0);
-    const totalSlots = Array.from(denominatorResult).reduce((sum, r) => sum + Number(r.cnt ?? 0), 0);
-    return serialize({
-      clearedCount,
-      totalMunicipalities: totalSlots,
-      coverageRate: totalSlots > 0 ? clearedCount / totalSlots : 0,
-    });
+    const { totalMap, clearedMap } = await fetchModeARepCounts(userId, region, useRegion, asOf);
+    const clearedCount = Array.from(clearedMap.values()).reduce((sum, n) => sum + n, 0);
+    const totalSlots = Array.from(totalMap.values()).reduce((sum, n) => sum + n, 0);
+    return buildModeCompletion(clearedCount, totalSlots);
   }
 
   const conditions: ReturnType<typeof eq>[] = [
