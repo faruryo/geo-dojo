@@ -6,7 +6,6 @@ import { queryKeys } from '@/lib/query-keys';
 import { safeDehydrateWithTimeout } from '@/lib/dashboard/prefetch-helpers';
 import {
   getDashboardSummaryData,
-  getStreakData,
   getDifficultyProgressData,
   getAccuracyTrendData,
   getCompletionTrendData,
@@ -16,7 +15,6 @@ import {
 /**
  * 詳細分析画面（/analytics）の初回表示に必要な主要クエリを SSR プリフェッチし dehydrate する。
  * - summary: 総合サマリー（累計出題数・全体正答率・A制覇率・D制覇率）
- * - streak: 連続学習日数
  * - difficulty('all', '全国'): 難易度別クリア状況
  * - trend('all', 'all', '全国'): 初期表示は全期間の正答率推移
  * - completionTrend('all', 'all', '全国'): 初期表示は全期間の制覇推移
@@ -48,10 +46,6 @@ export async function getAnalyticsDehydratedState(): Promise<DehydratedState | n
     queryClient.prefetchQuery({
       queryKey: queryKeys.dashboard.summary(),
       queryFn: () => getDashboardSummaryData(userId),
-    }),
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.dashboard.streak(),
-      queryFn: () => getStreakData(userId),
     }),
   ]);
 

@@ -1,8 +1,7 @@
 import { db } from '@/lib/db';
 import { srsRecords, municipalityMaster, municipalityQuizResults } from '@/lib/db/schema';
-import { eq, and, count, gte, lt, asc, min, inArray, sql } from 'drizzle-orm';
+import { eq, and, count, gte, lt, asc, inArray, sql } from 'drizzle-orm';
 import { getJSTStartOfTomorrow } from '@/lib/utils/date-jst';
-import { dueReviewCondition } from '@/lib/db/srs-due';
 
 export interface DueReviewSummaryData {
   dueCount: number;
@@ -94,44 +93,34 @@ export async function getDueReviewSummaryData(userId: string): Promise<DueReview
   // due 判定は「今この瞬間」ではなく JST の暦日単位で行う（B013）。
   // 今日中に due になる項目も dueCount に含め、nextDueAt は明日以降の最速 due のみを指す。
   const jstStartOfTomorrow = getJSTStartOfTomorrow();
+  const isReviewing = eq(srsRecords.status, 'reviewing');
+  const isGraduated = eq(srsRecords.status, 'graduated');
+  const isDueTodayOrBefore = lt(srsRecords.dueDate, jstStartOfTomorrow);
+  const isDueTomorrowOrAfter = gte(srsRecords.dueDate, jstStartOfTomorrow);
 
-  const [dueRow, reviewingRow, graduatedRow, nextDueRow] = await Promise.all([
-    db
-      .select({ value: count() })
-      .from(srsRecords)
-      .where(dueReviewCondition(userId)),
-    db
-      .select({ value: count() })
-      .from(srsRecords)
-      .where(and(eq(srsRecords.userId, userId), eq(srsRecords.status, 'reviewing'))),
-    db
-      .select({ value: count() })
-      .from(srsRecords)
-      .where(and(eq(srsRecords.userId, userId), eq(srsRecords.status, 'graduated'))),
-    db
-      .select({ value: min(srsRecords.dueDate) })
-      .from(srsRecords)
-      .where(
-        and(
-          eq(srsRecords.userId, userId),
-          eq(srsRecords.status, 'reviewing'),
-          gte(srsRecords.dueDate, jstStartOfTomorrow),
-        ),
-      ),
-  ]);
+  const [row] = await db
+    .select({
+      dueCount: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isReviewing} AND ${isDueTodayOrBefore}), 0)::int`,
+      reviewingCount: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isReviewing}), 0)::int`,
+      graduatedCount: sql<number>`COALESCE(COUNT(*) FILTER (WHERE ${isGraduated}), 0)::int`,
+      nextDueAt: sql<Date | string | null>`MIN(${srsRecords.dueDate}) FILTER (WHERE ${isReviewing} AND ${isDueTomorrowOrAfter})`,
+    })
+    .from(srsRecords)
+    .where(eq(srsRecords.userId, userId));
 
-  const nextDue = nextDueRow[0]?.value;
+  const nextDue = row?.nextDueAt;
   let nextDueAt: string | null = null;
   if (nextDue instanceof Date) {
     nextDueAt = nextDue.toISOString();
   } else if (nextDue) {
-    nextDueAt = String(nextDue);
+    const parsed = new Date(String(nextDue));
+    nextDueAt = Number.isNaN(parsed.getTime()) ? String(nextDue) : parsed.toISOString();
   }
 
   return {
-    dueCount: dueRow[0]?.value ?? 0,
-    reviewingCount: reviewingRow[0]?.value ?? 0,
-    graduatedCount: graduatedRow[0]?.value ?? 0,
+    dueCount: Number(row?.dueCount ?? 0),
+    reviewingCount: Number(row?.reviewingCount ?? 0),
+    graduatedCount: Number(row?.graduatedCount ?? 0),
     nextDueAt,
   };
 }
