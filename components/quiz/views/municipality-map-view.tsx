@@ -1,6 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 import type { FeedbackState } from '../use-quiz-session';
 
 const MunicipalityMap = dynamic(
@@ -18,7 +19,7 @@ interface MunicipalityMapViewProps {
   readonly wrongCodes: readonly string[];
   readonly feedback: FeedbackState;
   readonly onMunicipalityClick: (code: string, name: string) => void;
-  readonly onLoadError: () => void;
+  readonly onLoadError: (reason: MapLoadErrorReason) => void;
 }
 
 export function MunicipalityMapView({

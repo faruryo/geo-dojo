@@ -1,13 +1,52 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import { feature } from 'topojson-client';
-import type { Topology, GeometryCollection } from 'topojson-specification';
+import type { GeometryCollection } from 'topojson-specification';
+import {
+  classifyMapLoadError,
+  loadGoogleMapsLibrary,
+  loadMunicipalityTopology,
+  type MapLoadErrorReason,
+} from '@/lib/map/map-loaders';
 import { mergeMunicipalityFeaturesByCode } from '@/lib/map/merge-municipality-features';
 import { prefectureCenter } from '@/lib/quiz/prefecture-center';
 
-const GEO_URL = '/japan-municipalities.topojson';
+function installAuthFailureHandler(onFailure: () => void): () => void {
+  const win = window as unknown as { gm_authFailure?: () => void };
+  const prevAuthFailure = win.gm_authFailure;
+  win.gm_authFailure = onFailure;
+  return () => {
+    if (win.gm_authFailure === onFailure) {
+      if (prevAuthFailure === undefined) {
+        delete win.gm_authFailure;
+      } else {
+        win.gm_authFailure = prevAuthFailure;
+      }
+    }
+  };
+}
+
+function createMapInstance(
+  maps: google.maps.MapsLibrary,
+  container: HTMLDivElement,
+  center: [number, number],
+): google.maps.Map {
+  return new maps.Map(container, {
+    center: { lat: center[1], lng: center[0] },
+    zoom: 9,
+    mapTypeId: 'roadmap',
+    disableDefaultUI: false,
+    zoomControl: true,
+    // 上端・下端の HUD と指が重ならないよう、既定の右下から側面中央へ寄せる。
+    zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_CENTER },
+    streetViewControl: false,
+    mapTypeControl: false,
+    fullscreenControl: false,
+    gestureHandling: 'greedy',
+    clickableIcons: false,
+  });
+}
 
 interface MunicipalityMapProps {
   prefecture: string;
@@ -16,30 +55,7 @@ interface MunicipalityMapProps {
   wrongCodes?: string[];
   isIncorrect?: boolean;
   qIdx?: number;
-  onLoadError?: () => void;
-}
-
-let mapsLibraryPromise: Promise<google.maps.MapsLibrary> | null = null;
-let topologyPromise: Promise<Topology> | null = null;
-
-function getMapsLibrary(): Promise<google.maps.MapsLibrary> {
-  if (mapsLibraryPromise) return mapsLibraryPromise;
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-  if (!apiKey) {
-    return Promise.reject(new Error('NEXT_PUBLIC_GOOGLE_MAPS_API_KEY is not set'));
-  }
-  setOptions({ key: apiKey, v: 'weekly' });
-  mapsLibraryPromise = importLibrary('maps');
-  return mapsLibraryPromise;
-}
-
-function getTopology(): Promise<Topology> {
-  if (topologyPromise) return topologyPromise;
-  topologyPromise = fetch(GEO_URL).then((r) => {
-    if (!r.ok) throw new Error('Failed to load municipality map data');
-    return r.json();
-  });
-  return topologyPromise;
+  onLoadError?: (reason: MapLoadErrorReason) => void;
 }
 
 export function MunicipalityMap({
@@ -70,33 +86,19 @@ export function MunicipalityMap({
     const center = prefectureCenter[prefecture] ?? { center: [136, 36] as [number, number], scale: 2000 };
 
     // Google calls this global on auth failure (invalid key, referrer block,
-    // Maps JS API not enabled). Wire it to onLoadError so the page falls back
-    // to mode C instead of showing the in-canvas "エラーが発生しました" overlay.
-    (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
-      if (!cancelled) onLoadError?.();
-    };
+    // Maps JS API not enabled). Save and restore any previous handler on cleanup.
+    const restoreAuthFailure = installAuthFailureHandler(() => {
+      if (!cancelled) onLoadError?.('fatal');
+    });
 
     void (async () => {
       try {
-        const [maps, topology] = await Promise.all([getMapsLibrary(), getTopology()]);
+        const [maps, topology] = await Promise.all([loadGoogleMapsLibrary(), loadMunicipalityTopology()]);
         if (cancelled || !containerRef.current) return;
 
         // Initialize map once
         if (!mapRef.current) {
-          mapRef.current = new maps.Map(containerRef.current, {
-            center: { lat: center.center[1], lng: center.center[0] },
-            zoom: 9,
-            mapTypeId: 'roadmap',
-            disableDefaultUI: false,
-            zoomControl: true,
-            // 上端・下端の HUD と指が重ならないよう、既定の右下から側面中央へ寄せる。
-            zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_CENTER },
-            streetViewControl: false,
-            mapTypeControl: false,
-            fullscreenControl: false,
-            gestureHandling: 'greedy',
-            clickableIcons: false,
-          });
+          mapRef.current = createMapInstance(maps, containerRef.current, center.center);
 
           dataLayerRef.current = new maps.Data({ map: mapRef.current });
           clickListenerRef.current = dataLayerRef.current.addListener(
@@ -136,12 +138,13 @@ export function MunicipalityMap({
         setReady(true);
       } catch (err) {
         console.error('MunicipalityMap load error:', err);
-        if (!cancelled) onLoadError?.();
+        if (!cancelled) onLoadError?.(classifyMapLoadError(err));
       }
     })();
 
     return () => {
       cancelled = true;
+      restoreAuthFailure();
     };
   }, [prefecture, onLoadError]);
 

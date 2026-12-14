@@ -13,7 +13,12 @@ import { cn } from '@/lib/utils';
  * モードでは領域そのものを確保しない（帯の中身を詰めるため）。
  */
 export type HudTimer =
-  | { readonly kind: 'countdown'; readonly secondsLeft: number; readonly totalSeconds: number }
+  | {
+      readonly kind: 'countdown';
+      readonly secondsLeft: number;
+      readonly totalSeconds: number;
+      readonly paused?: boolean;
+    }
   | { readonly kind: 'elapsed'; readonly elapsedMs: number };
 
 interface TopHudProps {
@@ -41,9 +46,16 @@ function TimerDisplay({ timer }: Readonly<{ timer: HudTimer }>) {
     );
   }
 
-  const { secondsLeft, totalSeconds } = timer;
+  const { secondsLeft, totalSeconds, paused = false } = timer;
   const pct = totalSeconds > 0 ? Math.max(0, Math.min(1, secondsLeft / totalSeconds)) * 100 : 0;
-  const isWarning = secondsLeft <= COUNTDOWN_WARNING_SEC && secondsLeft > 0;
+  const isWarning = !paused && secondsLeft <= COUNTDOWN_WARNING_SEC && secondsLeft > 0;
+  const barColor = paused ? 'rgba(250, 250, 250, 0.4)' : countdownColor(secondsLeft, totalSeconds);
+  let numberClassName = 'text-[#fafafa]';
+  if (isWarning) {
+    numberClassName = 'font-bold text-red-400';
+  } else if (paused) {
+    numberClassName = 'text-[#fafafa]/70';
+  }
 
   return (
     <span
@@ -54,7 +66,7 @@ function TimerDisplay({ timer }: Readonly<{ timer: HudTimer }>) {
           : 'border border-transparent bg-transparent',
       )}
       role="timer"
-      aria-label={`残り ${secondsLeft} 秒`}
+      aria-label={paused ? `一時停止中 残り ${secondsLeft} 秒` : `残り ${secondsLeft} 秒`}
       aria-live={isWarning ? 'assertive' : 'off'}
       aria-atomic="true"
     >
@@ -68,13 +80,13 @@ function TimerDisplay({ timer }: Readonly<{ timer: HudTimer }>) {
         <span className="block h-1 w-14 overflow-hidden rounded-full bg-white/20 md:h-1.5 md:w-24">
           <span
             className="block h-full transition-[width] duration-1000 ease-linear"
-            style={{ width: `${pct}%`, backgroundColor: countdownColor(secondsLeft, totalSeconds) }}
+            style={{ width: `${pct}%`, backgroundColor: barColor }}
           />
         </span>
         <span
           className={cn(
             'min-w-[1.25rem] text-right font-mono text-xs tabular-nums md:min-w-[1.5rem] md:text-sm',
-            isWarning ? 'font-bold text-red-400' : 'text-[#fafafa]',
+            numberClassName,
           )}
         >
           {secondsLeft}
@@ -92,6 +104,7 @@ export function TopHud({
 }: Readonly<TopHudProps>) {
   const isWarning =
     timer?.kind === 'countdown' &&
+    !timer.paused &&
     timer.secondsLeft <= COUNTDOWN_WARNING_SEC &&
     timer.secondsLeft > 0;
 
