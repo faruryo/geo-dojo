@@ -35,9 +35,9 @@ describe.skipIf(!hasDb)('queries.ts purified reads (parity)', () => {
     expect(s.hasPlayedToday).toBe(true);
   });
 
-  it('getCompletionByModeData(all/全国): 正解 distinct mode:code = 3', async () => {
+  it('getCompletionByModeData(all/全国): synthetic code は master 非存在 → cleared 0', async () => {
     const c = await q.getCompletionByModeData(userId, { mode: 'all', region: '全国' });
-    expect(Number(c.clearedCount)).toBe(3); // A:T01, B:T02, A:T03
+    expect(Number(c.clearedCount)).toBe(0);
   });
 
   it('getDifficultyProgressData(all/全国): synthetic code は master 非存在 → cleared 0', async () => {

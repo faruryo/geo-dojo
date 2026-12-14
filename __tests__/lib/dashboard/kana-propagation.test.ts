@@ -18,6 +18,7 @@ const TEST_KANA = 'かなてすとし';
 
 vi.mock('@/lib/auth/current-user', () => ({
   getCurrentUserId: async () => TEST_USER_ID,
+  requireUserId: async () => TEST_USER_ID,
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
