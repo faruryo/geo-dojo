@@ -150,6 +150,7 @@ export default [
       'scripts/compact-municipality-topojson.mjs',
       'scripts/generate-municipalities.ts',
       'scripts/generate-prefecture-center.ts',
+      'scripts/lib/municipality-topojson.ts',
       'scripts/split-municipality-topojson.ts',
     ],
     rules: {

@@ -13,86 +13,83 @@ import { ALL_PREFECTURES, PREFECTURE_CODE, getPrefectureCode } from '@/lib/quiz/
 
 (globalThis as unknown as Record<string, boolean>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mockTokyoTopology: Topology = {
-  type: 'Topology',
-  objects: {
-    'N03-20240101': {
-      type: 'GeometryCollection',
-      geometries: [
-        {
-          type: 'Polygon',
-          arcs: [[0]],
-          properties: { code: '13101', nam_ja: '千代田区', pref_ja: '東京都' },
-        },
-      ],
+function makeSquareTopology(
+  origin: [number, number],
+  properties: { code: string; nam_ja: string; pref_ja: string },
+): Topology {
+  const delta = 0.02;
+  return {
+    type: 'Topology',
+    objects: {
+      'N03-20240101': {
+        type: 'GeometryCollection',
+        geometries: [{ type: 'Polygon', arcs: [[0]], properties }],
+      },
     },
+    arcs: [[origin, [delta, 0], [0, delta], [-delta, 0], [0, -delta]]],
+    transform: { scale: [1, 1], translate: [0, 0] },
+  };
+}
+
+const mockTokyoTopology = makeSquareTopology([139.75, 35.68], {
+  code: '13101',
+  nam_ja: '千代田区',
+  pref_ja: '東京都',
+});
+
+const mockOsakaTopology = makeSquareTopology([135.52, 34.7], {
+  code: '27102',
+  nam_ja: '都島区',
+  pref_ja: '大阪府',
+});
+
+const mapsHarness = vi.hoisted(() => ({
+  map: { fitBounds: vi.fn(), getZoom: vi.fn(), setZoom: vi.fn() },
+  dataLayer: {
+    addListener: vi.fn(),
+    forEach: vi.fn(),
+    remove: vi.fn(),
+    addGeoJson: vi.fn(),
+    setStyle: vi.fn(),
+    setMap: vi.fn(),
   },
-  arcs: [
-    [
-      [139.75, 35.68],
-      [0.02, 0.0],
-      [0.0, 0.02],
-      [-0.02, 0.0],
-      [0.0, -0.02],
-    ],
-  ],
-  transform: { scale: [1, 1], translate: [0, 0] },
-};
-
-const mockOsakaTopology: Topology = {
-  type: 'Topology',
-  objects: {
-    'N03-20240101': {
-      type: 'GeometryCollection',
-      geometries: [
-        {
-          type: 'Polygon',
-          arcs: [[0]],
-          properties: { code: '27102', nam_ja: '都島区', pref_ja: '大阪府' },
-        },
-      ],
-    },
-  },
-  arcs: [
-    [
-      [135.52, 34.7],
-      [0.02, 0.0],
-      [0.0, 0.02],
-      [-0.02, 0.0],
-      [0.0, -0.02],
-    ],
-  ],
-  transform: { scale: [1, 1], translate: [0, 0] },
-};
-
-let mockMap: {
-  fitBounds: ReturnType<typeof vi.fn>;
-  getZoom: ReturnType<typeof vi.fn>;
-  setZoom: ReturnType<typeof vi.fn>;
-};
-
-let mockDataLayer: {
-  addListener: ReturnType<typeof vi.fn>;
-  forEach: ReturnType<typeof vi.fn>;
-  remove: ReturnType<typeof vi.fn>;
-  addGeoJson: ReturnType<typeof vi.fn>;
-  setStyle: ReturnType<typeof vi.fn>;
-  setMap: ReturnType<typeof vi.fn>;
-};
+}));
 
 vi.mock('@googlemaps/js-api-loader', () => ({
   setOptions: vi.fn(),
-  importLibrary: vi.fn().mockImplementation(() =>
-    Promise.resolve({
-      Map: function () {
-        return mockMap;
-      },
-      Data: function () {
-        return mockDataLayer;
-      },
-    }),
-  ),
+  importLibrary: vi.fn(async () => ({
+    Map: function MockMap() {
+      return mapsHarness.map;
+    },
+    Data: function MockData() {
+      return mapsHarness.dataLayer;
+    },
+  })),
 }));
+
+function installGoogleMapsStub() {
+  mapsHarness.map.fitBounds.mockReset();
+  mapsHarness.map.getZoom.mockReset().mockReturnValue(10);
+  mapsHarness.map.setZoom.mockReset();
+  for (const fn of Object.values(mapsHarness.dataLayer)) {
+    fn.mockReset();
+  }
+
+  Object.assign(globalThis, {
+    google: {
+      maps: {
+        Map: vi.fn(() => mapsHarness.map),
+        Data: vi.fn(() => mapsHarness.dataLayer),
+        LatLngBounds: class {
+          extend = vi.fn();
+          isEmpty = vi.fn(() => true);
+        },
+        ControlPosition: { RIGHT_CENTER: 7 },
+        event: { addListenerOnce: vi.fn() },
+      },
+    },
+  });
+}
 
 describe('PREFECTURE_CODE and per-prefecture topology URLs', () => {
   it('maps all 47 entries in ALL_PREFECTURES to unique 2-digit JIS codes 01..47', () => {
@@ -205,36 +202,7 @@ describe('MunicipalityMap per-prefecture fetching', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY = 'mock-key';
-
-    mockMap = {
-      fitBounds: vi.fn(),
-      getZoom: vi.fn().mockReturnValue(10),
-      setZoom: vi.fn(),
-    };
-
-    mockDataLayer = {
-      addListener: vi.fn(),
-      forEach: vi.fn(),
-      remove: vi.fn(),
-      addGeoJson: vi.fn(),
-      setStyle: vi.fn(),
-      setMap: vi.fn(),
-    };
-
-    class MockLatLngBounds {
-      extend = vi.fn();
-      isEmpty = vi.fn().mockReturnValue(true);
-    }
-
-    (global as unknown as Record<string, unknown>).google = {
-      maps: {
-        Map: vi.fn().mockImplementation(() => mockMap),
-        Data: vi.fn().mockImplementation(() => mockDataLayer),
-        LatLngBounds: MockLatLngBounds,
-        ControlPosition: { RIGHT_CENTER: 7 },
-        event: { addListenerOnce: vi.fn() },
-      },
-    };
+    installGoogleMapsStub();
 
     fetchMock = vi.fn().mockImplementation((url: string) => {
       const data = url.endsWith('/27.topojson') ? mockOsakaTopology : mockTokyoTopology;
@@ -265,7 +233,7 @@ describe('MunicipalityMap per-prefecture fetching', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith('/maps/municipalities/13.topojson');
-    expect(mockDataLayer.addGeoJson).toHaveBeenCalledTimes(1);
+    expect(mapsHarness.dataLayer.addGeoJson).toHaveBeenCalledTimes(1);
 
     // Switch to 大阪府 -> fetches /maps/municipalities/27.topojson
     await renderAndSettle(
@@ -326,7 +294,7 @@ describe('MunicipalityMap per-prefecture fetching', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(onLoadError).toHaveBeenCalledTimes(1);
-    expect(mockDataLayer.addGeoJson).toHaveBeenCalledTimes(1);
+    expect(mapsHarness.dataLayer.addGeoJson).toHaveBeenCalledTimes(1);
 
     errorSpy.mockRestore();
   });
