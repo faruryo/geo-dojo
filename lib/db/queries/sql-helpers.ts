@@ -1,6 +1,6 @@
 import { db } from '@/lib/db';
 import { municipalityMaster, municipalityQuizResults } from '@/lib/db/schema';
-import { sql, and, count } from 'drizzle-orm';
+import { sql, count } from 'drizzle-orm';
 
 export type QuizModeFilter = 'all' | 'A' | 'B' | 'C' | 'D';
 
@@ -12,64 +12,61 @@ export const notTokyoSpecialWardSql = sql`NOT (${municipalityMaster.prefecture} 
 /** Mode A/B/C の出題プール・母数・クリア判定の条件（同名と東京23区を除く） */
 export const textModePoolSql = sql`(${notSameNameSql} AND ${notTokyoSpecialWardSql})`;
 
+interface RegionPoolSizes {
+  a: number;
+  bc: number;
+  d: number;
+  all: number;
+}
+
+const masterPoolSizeCache = new Map<string, Promise<RegionPoolSizes>>();
+
+export function clearMasterPoolSizeCache(): void {
+  masterPoolSizeCache.clear();
+}
+
+function fetchRegionPoolSizes(regionKey: string): Promise<RegionPoolSizes> {
+  const cached = masterPoolSizeCache.get(regionKey);
+  if (cached) return cached;
+
+  const regionCond = regionKey !== '全国'
+    ? sql`${municipalityMaster.region} = ${regionKey}`
+    : undefined;
+
+  const promise = db
+    .select({
+      a: sql<number>`COUNT(DISTINCT ${municipalityMaster.name}) FILTER (WHERE ${textModePoolSql})`,
+      bc: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture})) FILTER (WHERE ${textModePoolSql})`,
+      d: count(),
+    })
+    .from(municipalityMaster)
+    .where(regionCond)
+    .then(([row]) => {
+      const a = Number(row?.a ?? 0);
+      const bc = Number(row?.bc ?? 0);
+      const d = Number(row?.d ?? 0);
+      return { a, bc, d, all: a + bc * 2 + d };
+    })
+    .catch((err) => {
+      masterPoolSizeCache.delete(regionKey);
+      throw err;
+    });
+
+  masterPoolSizeCache.set(regionKey, promise);
+  return promise;
+}
+
 export async function getMasterPoolSize(
   mode: QuizModeFilter,
   region?: string,
 ): Promise<number> {
-  const regionCond = region && region !== '全国'
-    ? sql`${municipalityMaster.region} = ${region}`
-    : undefined;
+  const regionKey = region && region !== '全国' ? region : '全国';
+  const sizes = await fetchRegionPoolSizes(regionKey);
 
-  if (mode === 'B' || mode === 'C') {
-    const [row] = await db
-      .select({
-        value: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture}))`,
-      })
-      .from(municipalityMaster)
-      .where(and(regionCond, textModePoolSql));
-    return Number(row.value);
-  }
-
-  if (mode === 'A') {
-    const [row] = await db
-      .select({
-        value: sql<number>`COUNT(DISTINCT ${municipalityMaster.name})`,
-      })
-      .from(municipalityMaster)
-      .where(and(regionCond, textModePoolSql));
-    return Number(row.value);
-  }
-
-  if (mode === 'D') {
-    const [row] = await db
-      .select({ value: count() })
-      .from(municipalityMaster)
-      .where(regionCond);
-    return row.value;
-  }
-
-  if (mode === 'all') {
-    const [rowA] = await db
-      .select({
-        value: sql<number>`COUNT(DISTINCT ${municipalityMaster.name})`,
-      })
-      .from(municipalityMaster)
-      .where(and(regionCond, textModePoolSql));
-    
-    const [rowBC] = await db
-      .select({
-        value: sql<number>`COUNT(DISTINCT (${municipalityMaster.name} || '::' || ${municipalityMaster.prefecture}))`,
-      })
-      .from(municipalityMaster)
-      .where(and(regionCond, textModePoolSql));
-    
-    const [rowD] = await db
-      .select({ value: count() })
-      .from(municipalityMaster)
-      .where(regionCond);
-
-    return Number(rowA.value) + Number(rowBC.value) * 2 + Number(rowD.value);
-  }
+  if (mode === 'B' || mode === 'C') return sizes.bc;
+  if (mode === 'A') return sizes.a;
+  if (mode === 'D') return sizes.d;
+  if (mode === 'all') return sizes.all;
 
   return 0;
 }
