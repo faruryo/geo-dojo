@@ -10,11 +10,12 @@
   "vulnerabilityAlerts": {
     "schedule": [
       "at any time"
-    ]
+    ],
+    "automerge": true
   },
   "packageRules": [
     {
-      "description": "Keep core framework packages separate and require manual review",
+      "description": "Keep core framework minor and major updates separate and require manual review",
       "matchPackageNames": [
         "next",
         "react",
@@ -23,8 +24,28 @@
         "@supabase/supabase-js",
         "@supabase/ssr"
       ],
+      "matchUpdateTypes": [
+        "major",
+        "minor"
+      ],
       "groupName": "core framework",
       "automerge": false
+    },
+    {
+      "description": "Automerge core framework patch updates once CI checks pass",
+      "matchPackageNames": [
+        "next",
+        "react",
+        "react-dom",
+        "drizzle-orm",
+        "@supabase/supabase-js",
+        "@supabase/ssr"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "groupName": "core framework patches",
+      "automerge": true
     }
   ]
 }
