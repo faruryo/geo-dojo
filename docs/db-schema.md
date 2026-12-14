@@ -90,13 +90,13 @@ erDiagram
 | **自治体コード** | `municipality_code` | `text` | NOT NULL | 対象の自治体コード |
 | **自治体名** | `municipality_name` | `text` | NOT NULL | 表示用自治体名 |
 | **都道府県** | `prefecture` | `text` | NOT NULL | 都道府県名 |
-| **出題モード** | `mode` | `text` | NOT NULL | クイズ種別 (例: `'modeA'`, `'modeB'`) |
+| **出題モード** | `mode` | `text` | NOT NULL, CHECK (`'A'`..`'D'`) | クイズ種別 (`'A'` / `'B'` / `'C'` / `'D'`) |
 | **難易度係数** | `ease_factor` | `real` | NOT NULL | SM-2 Ease Factor。復習間隔の倍率 (初期値: `2.5`) |
 | **連続正解数** | `repetition` | `integer` | NOT NULL | 連続で正解した回数 (初期値: `0`) |
 | **復習間隔** | `interval` | `integer` | NOT NULL | 次回復習までの日数 (初期値: `0` 日) |
 | **次回復習期日** | `due_date` | `timestamptz` | NOT NULL | この日時を過ぎると復習対象（Due）として出題される |
 | **最終復習日時** | `last_reviewed_at` | `timestamptz` | NULL可 | 最後にユーザーが解答した日時 |
-| **ステータス** | `status` | `text` | NOT NULL | 学習状況 (`'reviewing'`: 復習中 / `'graduated'`: 定着完了) |
+| **ステータス** | `status` | `text` | NOT NULL, CHECK (`'reviewing'`/`'graduated'`) | 学習状況 (`'reviewing'`: 復習中 / `'graduated'`: 定着完了) |
 | **作成日時** | `created_at` | `timestamp` | NOT NULL | 初回出題・作成日時 |
 
 ---
@@ -111,9 +111,9 @@ erDiagram
 | **自治体コード** | `municipality_code` | `text` | NOT NULL | 対象の自治体コード |
 | **自治体名** | `municipality_name` | `text` | NOT NULL | 解答した自治体名 |
 | **都道府県** | `prefecture` | `text` | NOT NULL | 都道府県名 |
-| **出題モード** | `mode` | `text` | NOT NULL | クイズ種別 |
+| **出題モード** | `mode` | `text` | NOT NULL, CHECK (`'A'`..`'D'`) | クイズ種別 (`'A'` / `'B'` / `'C'` / `'D'`) |
 | **正解フラグ** | `is_correct` | `boolean` | NOT NULL | 正解なら `true` / 不正解なら `false` |
-| **解答時間** | `answer_time_ms` | `integer` | NULL可 | 出題表示から確定までの経過時間 (ミリ秒) (例: `3420`) |
+| **解答時間** | `answer_time_ms` | `integer` | NULL可, CHECK (`>= 0`) | 出題表示から確定までの経過時間 (ミリ秒) (例: `3420`) |
 | **回答日時** | `answered_at` | `timestamp` | NOT NULL | クイズ回答時のタイムスタンプ |
 
 #### インデックス

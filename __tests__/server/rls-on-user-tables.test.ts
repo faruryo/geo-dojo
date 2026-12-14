@@ -68,3 +68,56 @@ describe('user_id を持つテーブルは RLS 有効（broken access control �
     ).toBe(true);
   });
 });
+
+function activePoliciesByTable(sql: string): Map<string, Set<string>> {
+  const active = new Map<string, Set<string>>();
+  const policyRe =
+    /(CREATE|DROP)\s+POLICY\s+(?:IF\s+EXISTS\s+)?"([^"]+)"\s+ON\s+(?:"?public"?\.)?"([^"]+)"/gi;
+  let match: RegExpExecArray | null;
+  while ((match = policyRe.exec(sql)) !== null) {
+    const action = match[1].toUpperCase();
+    const policyName = match[2];
+    const tableName = match[3];
+    const tablePolicies = active.get(tableName) ?? new Set<string>();
+    if (action === 'CREATE') {
+      tablePolicies.add(policyName);
+    } else {
+      tablePolicies.delete(policyName);
+    }
+    active.set(tableName, tablePolicies);
+  }
+  return active;
+}
+
+describe('PostgREST 直接アクセス遮断（municipality_quiz_results / srs_records）', () => {
+  const sql = readAllMigrationSql();
+  const activePolicies = activePoliciesByTable(sql);
+
+  it.each(['municipality_quiz_results', 'srs_records'])(
+    '%s に PostgREST 向け RLS ポリシーが残っていない',
+    (table) => {
+      const remaining = [...(activePolicies.get(table) ?? [])];
+      expect(remaining).toEqual([]);
+    },
+  );
+
+  it('municipality_quiz_results の PUBLIC / anon / authenticated 権限が REVOKE されている', () => {
+    expect(sql).toMatch(
+      /REVOKE\s+ALL\s+ON\s+TABLE\s+(?:"?public"?\.)?"municipality_quiz_results"\s+FROM\s+PUBLIC,\s*anon,\s*authenticated/i,
+    );
+  });
+
+  it('srs_records の PUBLIC / anon / authenticated 権限が REVOKE されている', () => {
+    expect(sql).toMatch(
+      /REVOKE\s+ALL\s+ON\s+TABLE\s+(?:"?public"?\.)?"srs_records"\s+FROM\s+PUBLIC,\s*anon,\s*authenticated/i,
+    );
+  });
+
+  it('防御的 CHECK 制約（mode / answer_time_ms / status）が定義されている', () => {
+    expect(sql).toContain('ADD CONSTRAINT "mqr_mode_check"');
+    expect(sql).toContain('ADD CONSTRAINT "mqr_answer_time_ms_check"');
+    expect(sql).toContain('ADD CONSTRAINT "srs_mode_check"');
+    expect(sql).toContain('ADD CONSTRAINT "srs_status_check"');
+  });
+});
+
