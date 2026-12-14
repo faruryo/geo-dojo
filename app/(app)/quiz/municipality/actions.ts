@@ -228,6 +228,7 @@ export async function saveMunicipalityQuizResult(input: {
 
 export async function getClearedMunicipalityCodes(mode: string): Promise<string[]> {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
 
   const rows = await db
     .selectDistinct({
@@ -249,6 +250,7 @@ export async function getMunicipalityWeakness(): Promise<
   Array<{ municipalityCode: string; municipalityName: string; prefecture: string; errorRate: number }>
 > {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
 
   const rows = await db
     .select({
@@ -281,7 +283,8 @@ export async function getMunicipalityWeakness(): Promise<
 }
 
 export async function getMunicipalityMaster(): Promise<MunicipalityMaster[]> {
-  await requireUserId();
+  const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return db.select().from(municipalityMaster);
 }
 

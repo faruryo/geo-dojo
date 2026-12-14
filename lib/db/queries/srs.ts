@@ -2,6 +2,7 @@ import { db } from '@/lib/db';
 import { srsRecords, municipalityMaster, municipalityQuizResults } from '@/lib/db/schema';
 import { eq, and, count, gte, lt, asc, inArray, sql } from 'drizzle-orm';
 import { getJSTStartOfTomorrow } from '@/lib/utils/date-jst';
+import { clampInt } from '@/lib/utils/clamp-int';
 
 export interface DueReviewSummaryData {
   dueCount: number;
@@ -134,8 +135,9 @@ export async function getUpcomingReviewScheduleData(
 ): Promise<UpcomingReviewScheduleEntry[]> {
   // 今日中に due になる項目は getDueReviewSummaryData の dueCount 側に属するため、
   // ここでは明日（JST）以降のみを対象にする（B013: 今日分の二重表示を防ぐ）。
+  const clampedDays = clampInt(days, 7, 1, 90);
   const jstStartOfTomorrow = getJSTStartOfTomorrow();
-  const future = new Date(jstStartOfTomorrow.getTime() + days * 24 * 60 * 60 * 1000);
+  const future = new Date(jstStartOfTomorrow.getTime() + clampedDays * 24 * 60 * 60 * 1000);
 
   const rows = await db
     .select({
@@ -164,8 +166,8 @@ export async function getReviewItemListData(
   userId: string,
   opts?: ReviewItemFilterOpts,
 ): Promise<ReviewItemListResult> {
-  const limit = opts?.limit ?? 25;
-  const offset = opts?.offset ?? 0;
+  const limit = clampInt(opts?.limit, 25, 1, 100);
+  const offset = clampInt(opts?.offset, 0, 0, 10_000);
 
   const where = and(
     eq(srsRecords.userId, userId),
