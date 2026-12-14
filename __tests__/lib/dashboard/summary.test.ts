@@ -8,7 +8,9 @@
  * 必要。`DATABASE_URL` 未設定時はスキップし、既定の `pnpm test` を壊さない。
  * 実行例: DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres' pnpm test
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+
+vi.mock('server-only', () => ({}));
 import {
   expectedSummary,
   expectedOverallAccuracy,

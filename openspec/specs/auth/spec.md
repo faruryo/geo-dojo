@@ -199,12 +199,12 @@
 - **THEN** 返すのは難易度別の正解数と回答数の合計だけで、他人の行や ID は呼び出し元に渡さない。個人の行を返す読み取りをユーザー横断にしてはならない
 
 ### Requirement: クライアントに出す Supabase 設定
-システムは、ブラウザに配る Supabase の設定を `NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` に限らなければならない (SHALL)。サーバー専用の値（`DATABASE_URL`、`SUPABASE_SECRET_KEY`）に `NEXT_PUBLIC_` を付けてはならない (MUST NOT)。
+システムは、ブラウザに配る Supabase の設定を `NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` に限らなければならない (SHALL)。サーバー専用の値（`DATABASE_URL` 等）に `NEXT_PUBLIC_` を付けてはならない (MUST NOT)。
 
 #### Scenario: セッション用クライアント
 - **WHEN** ブラウザ側とサーバー側（Cookie 経由）の Supabase クライアントを作るとき
 - **THEN** どちらも publishable key を使い、ユーザーの権限で動く
 
-#### Scenario: 未使用の secret key クライアント
-- **WHEN** `lib/supabase/client.ts` を見るとき
-- **THEN** `SUPABASE_SECRET_KEY` を使う `createServerClient` が定義されているが、どこからも import されていない。このファイルはブラウザからも読まれるため、このクライアントを使ってはならない。ブラウザのバンドルでは `NEXT_PUBLIC_` の無い値は埋め込まれず、未定義になる
+#### Scenario: ブラウザ・サーバー境界の分離
+- **WHEN** `lib/supabase/client.ts` およびサーバー専用モジュール（`lib/supabase/server.ts`、`lib/db/index.ts`、`lib/env/server.ts`）を参照するとき
+- **THEN** `lib/supabase/client.ts` はブラウザ用の `supabase` クライアントのみをエクスポートし、サーバー専用キーを参照しない。サーバー専用モジュールは `import 'server-only'` で保護され、クライアントバンドルへの混入を Next.js がビルド時に拒否する

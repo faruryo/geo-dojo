@@ -28,13 +28,17 @@ pnpm install
 
 # 2. Docker Desktop を起動してから、ローカル Supabase スタックを起動
 supabase start
-#   → 起動後に表示される API URL / anon key / DB URL を控える
+#   → 起動後に表示される API URL / publishable key / DB URL を控える
 #   → 既に起動済みの値は `supabase status` で再表示できる
 
-# 3. DB マイグレーション適用（schema.ts → ローカル DB）
-pnpm drizzle-kit push
+# 3. 環境変数ファイルを作成して値を設定（下の「環境変数」セクション参照）
+cp .env.example .env.local
 
-# 4. 開発サーバ起動
+# 4. DB マイグレーション適用 + 市区町村マスタ・読み仮名テーブルのシード
+#   ※ 市区町村マスタ（municipality_master）と読み仮名テーブルの投入に E_STAT_APP_ID が必須
+pnpm db:bootstrap
+
+# 5. 開発サーバ起動
 pnpm dev          # http://localhost:3000
 ```
 
@@ -59,16 +63,21 @@ pnpm dev          # http://localhost:3000
 
 ### 環境変数
 
-`.env.local` をローカル用に設定（クラウドとは別）。`supabase start` / `supabase status` が出力する値を使う。
+`.env.example` を `.env.local` にコピーしてローカル用に設定（クラウドとは別）。`supabase start` / `supabase status` が出力する値を使う。
 
 ```env
 # ローカル Supabase
 DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<supabase status の anon key>
-# Google APIs（サーバー専用 — NEXT_PUBLIC_ を付けない / 憲法 I）
-GOOGLE_MAPS_API_KEY=...
-GEMINI_API_KEY=...
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<supabase status の publishable key>
+
+# Google Maps JavaScript API（クライアント側 — モードD 地図背景用・任意）
+# 未設定でも地図以外の画面は起動可能（地図画面表示時にエラーとして扱う）
+NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=AIza...
+
+# e-Stat API（政府統計の総合窓口 — サーバー側のみ）
+# pnpm db:bootstrap による市区町村マスタ・読み仮名テーブルのシードに必須
+E_STAT_APP_ID=...
 ```
 
 ⚠️ `.env.prod.local` には本番値のバックアップがある。`supabase db reset` はローカルデータを破棄するので注意。
@@ -83,6 +92,7 @@ GEMINI_API_KEY=...
 | `pnpm build` | プロダクションビルド |
 | `pnpm lint` | Lint / 型チェック |
 | `pnpm test` | 単体テスト（Vitest） |
+| `pnpm db:bootstrap` | マイグレーション適用＋市区町村マスタ・読み仮名シード（初回構築） |
 | `pnpm drizzle-kit generate` | スキーマからマイグレーション生成 |
 | `pnpm drizzle-kit push` | マイグレーションをローカル DB へ適用 |
 

@@ -8,7 +8,9 @@
  *
  * DB 統合テスト: DATABASE_URL 未設定時はスキップ（既定 pnpm test を壊さない）。
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+
+vi.mock('server-only', () => ({}));
 
 const hasDb = !!process.env.DATABASE_URL;
 
