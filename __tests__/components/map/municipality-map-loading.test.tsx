@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import type { Topology } from 'topojson-specification';
+import React from 'react';
 import { MunicipalityMap } from '@/components/map/MunicipalityMap';
 import {
   clearMunicipalityTopologyCache,
@@ -10,86 +8,37 @@ import {
   loadMunicipalityTopology,
 } from '@/lib/map/municipality-topology';
 import { ALL_PREFECTURES, PREFECTURE_CODE, getPrefectureCode } from '@/lib/quiz/municipality-data';
+import {
+  createGoogleMapsLibraryStub,
+  createGoogleMapsMockHarness,
+  createSquareTopology,
+  installGoogleMapsGlobal,
+  mountTestRoot,
+  type MountedTestRoot,
+} from './google-maps-test-harness';
 
 (globalThis as unknown as Record<string, boolean>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeSquareTopology(
-  origin: [number, number],
-  properties: { code: string; nam_ja: string; pref_ja: string },
-): Topology {
-  const delta = 0.02;
-  return {
-    type: 'Topology',
-    objects: {
-      'N03-20240101': {
-        type: 'GeometryCollection',
-        geometries: [{ type: 'Polygon', arcs: [[0]], properties }],
-      },
-    },
-    arcs: [[origin, [delta, 0], [0, delta], [-delta, 0], [0, -delta]]],
-    transform: { scale: [1, 1], translate: [0, 0] },
-  };
-}
-
-const mockTokyoTopology = makeSquareTopology([139.75, 35.68], {
-  code: '13101',
-  nam_ja: '千代田区',
-  pref_ja: '東京都',
-});
-
-const mockOsakaTopology = makeSquareTopology([135.52, 34.7], {
-  code: '27102',
-  nam_ja: '都島区',
-  pref_ja: '大阪府',
-});
-
-const mapsHarness = vi.hoisted(() => ({
-  map: { fitBounds: vi.fn(), getZoom: vi.fn(), setZoom: vi.fn() },
-  dataLayer: {
-    addListener: vi.fn(),
-    forEach: vi.fn(),
-    remove: vi.fn(),
-    addGeoJson: vi.fn(),
-    setStyle: vi.fn(),
-    setMap: vi.fn(),
+const mockTokyoTopology = createSquareTopology([
+  {
+    origin: [139.75, 35.68],
+    properties: { code: '13101', nam_ja: '千代田区', pref_ja: '東京都' },
   },
-}));
+]);
+
+const mockOsakaTopology = createSquareTopology([
+  {
+    origin: [135.52, 34.7],
+    properties: { code: '27102', nam_ja: '都島区', pref_ja: '大阪府' },
+  },
+]);
+
+const mapsHarness = createGoogleMapsMockHarness();
 
 vi.mock('@googlemaps/js-api-loader', () => ({
   setOptions: vi.fn(),
-  importLibrary: vi.fn(async () => ({
-    Map: function MockMap() {
-      return mapsHarness.map;
-    },
-    Data: function MockData() {
-      return mapsHarness.dataLayer;
-    },
-  })),
+  importLibrary: vi.fn(async () => createGoogleMapsLibraryStub(mapsHarness)),
 }));
-
-function installGoogleMapsStub() {
-  mapsHarness.map.fitBounds.mockReset();
-  mapsHarness.map.getZoom.mockReset().mockReturnValue(10);
-  mapsHarness.map.setZoom.mockReset();
-  for (const fn of Object.values(mapsHarness.dataLayer)) {
-    fn.mockReset();
-  }
-
-  Object.assign(globalThis, {
-    google: {
-      maps: {
-        Map: vi.fn(() => mapsHarness.map),
-        Data: vi.fn(() => mapsHarness.dataLayer),
-        LatLngBounds: class {
-          extend = vi.fn();
-          isEmpty = vi.fn(() => true);
-        },
-        ControlPosition: { RIGHT_CENTER: 7 },
-        event: { addListenerOnce: vi.fn() },
-      },
-    },
-  });
-}
 
 describe('PREFECTURE_CODE and per-prefecture topology URLs', () => {
   it('maps all 47 entries in ALL_PREFECTURES to unique 2-digit JIS codes 01..47', () => {
@@ -183,26 +132,13 @@ describe('loadMunicipalityTopology caching and eviction', () => {
 });
 
 describe('MunicipalityMap per-prefecture fetching', () => {
-  let container: HTMLDivElement;
-  let root: Root;
+  let mounted: MountedTestRoot;
   let fetchMock: ReturnType<typeof vi.fn>;
-
-  const renderAndSettle = async (element: React.ReactElement) => {
-    await act(async () => {
-      root.render(element);
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    });
-  };
 
   beforeEach(() => {
     clearMunicipalityTopologyCache();
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY = 'mock-key';
-    installGoogleMapsStub();
+    mounted = mountTestRoot();
+    installGoogleMapsGlobal(mapsHarness);
 
     fetchMock = vi.fn().mockImplementation((url: string) => {
       const data = url.endsWith('/27.topojson') ? mockOsakaTopology : mockTokyoTopology;
@@ -215,20 +151,18 @@ describe('MunicipalityMap per-prefecture fetching', () => {
   });
 
   afterEach(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    mounted.cleanup();
     vi.restoreAllMocks();
   });
 
   it('fetches /maps/municipalities/13.topojson for 東京都 and reuses cache across remounts and prefecture switches', async () => {
-    await renderAndSettle(
+    await mounted.renderAndSettle(
       React.createElement(MunicipalityMap, {
         prefecture: '東京都',
         onMunicipalityClick: vi.fn(),
         qIdx: 0,
       }),
+      30,
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -236,24 +170,26 @@ describe('MunicipalityMap per-prefecture fetching', () => {
     expect(mapsHarness.dataLayer.addGeoJson).toHaveBeenCalledTimes(1);
 
     // Switch to 大阪府 -> fetches /maps/municipalities/27.topojson
-    await renderAndSettle(
+    await mounted.renderAndSettle(
       React.createElement(MunicipalityMap, {
         prefecture: '大阪府',
         onMunicipalityClick: vi.fn(),
         qIdx: 1,
       }),
+      30,
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenLastCalledWith('/maps/municipalities/27.topojson');
 
     // Switch back to 東京都 -> served from cache with zero new fetch calls
-    await renderAndSettle(
+    await mounted.renderAndSettle(
       React.createElement(MunicipalityMap, {
         prefecture: '東京都',
         onMunicipalityClick: vi.fn(),
         qIdx: 2,
       }),
+      30,
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -265,31 +201,30 @@ describe('MunicipalityMap per-prefecture fetching', () => {
 
     fetchMock.mockRejectedValueOnce(new Error('Temporary network error'));
 
-    await renderAndSettle(
+    await mounted.renderAndSettle(
       React.createElement(MunicipalityMap, {
         prefecture: '東京都',
         onMunicipalityClick: vi.fn(),
         onLoadError,
         qIdx: 0,
       }),
+      30,
     );
 
     expect(onLoadError).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     // Unmount and remount to retry 東京都
-    act(() => {
-      root.unmount();
-    });
-    root = createRoot(container);
+    mounted.remount();
 
-    await renderAndSettle(
+    await mounted.renderAndSettle(
       React.createElement(MunicipalityMap, {
         prefecture: '東京都',
         onMunicipalityClick: vi.fn(),
         onLoadError,
         qIdx: 0,
       }),
+      30,
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -303,13 +238,14 @@ describe('MunicipalityMap per-prefecture fetching', () => {
     const onLoadError = vi.fn();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await renderAndSettle(
+    await mounted.renderAndSettle(
       React.createElement(MunicipalityMap, {
         prefecture: '存在しない県',
         onMunicipalityClick: vi.fn(),
         onLoadError,
         qIdx: 0,
       }),
+      30,
     );
 
     expect(fetchMock).not.toHaveBeenCalled();
