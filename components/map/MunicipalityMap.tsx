@@ -5,7 +5,14 @@ import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import { mergeMunicipalityFeaturesByCode } from '@/lib/map/merge-municipality-features';
+import { isUnassignedMunicipality } from '@/lib/map/municipality-filter';
 import { prefectureCenter } from '@/lib/quiz/prefecture-center';
+
+function isRenderablePrefectureFeature(f: GeoJSON.Feature, prefecture: string): boolean {
+  const props = f.properties as Record<string, string> | null;
+  if (props?.pref_ja !== prefecture) return false;
+  return !isUnassignedMunicipality(props.code, props.nam_ja);
+}
 
 const GEO_URL = '/japan-municipalities.topojson';
 
@@ -115,9 +122,7 @@ export function MunicipalityMap({
 
         const objKey = Object.keys(topology.objects)[0];
         const fc = feature(topology, topology.objects[objKey] as GeometryCollection) as GeoJSON.FeatureCollection;
-        const prefFeatures = fc.features.filter(
-          (f) => (f.properties as Record<string, string> | null)?.pref_ja === prefecture,
-        );
+        const prefFeatures = fc.features.filter((f) => isRenderablePrefectureFeature(f, prefecture));
 
         const mergedFeatures = mergeMunicipalityFeaturesByCode(prefFeatures);
         data.addGeoJson({ type: 'FeatureCollection', features: mergedFeatures }, { idPropertyName: 'code' });

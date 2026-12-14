@@ -3,6 +3,7 @@ import * as path from 'path';
 import { feature } from 'topojson-client';
 import type { Topology } from 'topojson-specification';
 import { PREFECTURE_TO_REGION } from '../lib/quiz/municipality-data';
+import { isUnassignedMunicipality } from '../lib/map/municipality-filter';
 
 const topoPath = path.join(process.cwd(), 'public', 'japan-municipalities.topojson');
 const topology = JSON.parse(fs.readFileSync(topoPath, 'utf-8')) as Topology;
@@ -13,11 +14,12 @@ const seen = new Set<string>();
 const municipalities: Array<{ code: string; name: string; prefecture: string; region: string }> = [];
 
 for (const f of geojson.features) {
-  const code = (f.properties as Record<string, string>)?.code;
-  if (!code || seen.has(code)) continue;
+  const props = f.properties;
+  const code = typeof props?.code === 'string' ? props.code : '';
+  const name = typeof props?.nam_ja === 'string' ? props.nam_ja : '';
+  if (!code || isUnassignedMunicipality(code, name) || seen.has(code)) continue;
   seen.add(code);
-  const name = (f.properties as Record<string, string>)?.nam_ja ?? '';
-  const prefecture = (f.properties as Record<string, string>)?.pref_ja ?? '';
+  const prefecture = typeof props?.pref_ja === 'string' ? props.pref_ja : '';
   const region = PREFECTURE_TO_REGION[prefecture] ?? '不明';
   municipalities.push({ code, name, prefecture, region });
 }
