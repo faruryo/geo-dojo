@@ -77,6 +77,8 @@ jobs:
           node-version-file: '.node-version'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Verify migration journal order and SQL parity
+        run: pnpm tsx scripts/verify-migration-journal.ts
       - name: Bootstrap Supabase-compatible roles/functions
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f .github/ci/supabase-shim.sql
       - name: Apply migrations (same path as production)
@@ -90,3 +92,19 @@ jobs:
             echo "re-applying $f"
             psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
           done
+
+  security-audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level=high

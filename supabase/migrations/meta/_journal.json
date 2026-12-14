@@ -50,6 +50,13 @@
       "when": 1787510507089,
       "tag": "0005_add_cleared_lookup_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1787596907089,
+      "tag": "0006_reconcile_prod_drift",
+      "breakpoints": true
     }
   ]
 }

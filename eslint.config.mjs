@@ -147,6 +147,7 @@ export default [
   {
     // Offline CLI scripts iterate over local public/maps/municipalities/*.topojson files.
     files: [
+      'scripts/compact-municipality-topojson.mjs',
       'scripts/generate-municipalities.ts',
       'scripts/generate-prefecture-center.ts',
       'scripts/split-municipality-topojson.ts',
