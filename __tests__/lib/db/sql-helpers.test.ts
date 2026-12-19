@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
+
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { getFilterCondSql, type QuizModeFilter } from '@/lib/db/queries/sql-helpers';
 
