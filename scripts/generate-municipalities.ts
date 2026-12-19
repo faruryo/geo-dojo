@@ -1,19 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { feature } from 'topojson-client';
-import type { Topology } from 'topojson-specification';
 import { PREFECTURE_TO_REGION } from '../lib/quiz/municipality-data';
 import { isUnassignedMunicipality } from '../lib/map/municipality-filter';
+import { readSplitMunicipalityFeatures } from './lib/municipality-topojson';
 
-const topoPath = path.join(process.cwd(), 'public', 'japan-municipalities.topojson');
-const topology = JSON.parse(fs.readFileSync(topoPath, 'utf-8')) as Topology;
-const objKey = Object.keys(topology.objects)[0];
-
-const geojson = feature(topology, topology.objects[objKey] as Parameters<typeof feature>[1]) as GeoJSON.FeatureCollection;
 const seen = new Set<string>();
 const municipalities: Array<{ code: string; name: string; prefecture: string; region: string }> = [];
 
-for (const f of geojson.features) {
+for (const f of readSplitMunicipalityFeatures()) {
   const props = f.properties;
   const code = typeof props?.code === 'string' ? props.code : '';
   const name = typeof props?.nam_ja === 'string' ? props.nam_ja : '';
