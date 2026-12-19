@@ -21,17 +21,8 @@ const TEST_USER_ID = randomUUID();
 
 vi.mock('@/lib/auth/current-user', () => ({
   getCurrentUserId: async () => TEST_USER_ID,
+  requireUserId: async () => TEST_USER_ID,
 }));
-
-vi.mock('@/app/(app)/dashboard/queries', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/app/(app)/dashboard/queries')>();
-  return {
-    ...actual,
-    getItemAccuracyData: async () => {
-      throw new Error('simulated getItemAccuracyData failure');
-    },
-  };
-});
 
 describe.skipIf(!hasDb)('getReviewItemList: accuracy 取得失敗時のフォールバック (FR-006)', () => {
   beforeAll(async () => {
@@ -55,21 +46,31 @@ describe.skipIf(!hasDb)('getReviewItemList: accuracy 取得失敗時のフォー
   });
 
   it('例外を再スローせず、items を返し accuracy は undefined になる', async () => {
-    // getItemAccuracyData のモックは quiz_results が0件の場合と同じ「空の結果」を
-    // 返しうるため、accuracy===undefined だけでは catch 節を実際に通ったかを
-    // 判別できない。console.error スパイで、例外が確かに捕捉されたことを確認する。
+    // getItemAccuracyData が失敗したとき catch 節を実際に通ることを
+    // console.error スパイと db.select スパイ（accuracy 集計クエリのみ失敗）で検証する。
+    const { db } = await import('@/lib/db');
+    const originalSelect = db.select.bind(db);
+    const selectSpy = vi.spyOn(db, 'select').mockImplementation((fields) => {
+      if ('correct' in fields && 'total' in fields) {
+        throw new Error('simulated getItemAccuracyData failure');
+      }
+      return originalSelect(fields);
+    });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const { getReviewItemList } = await import('@/app/(app)/dashboard/actions');
-    const result = await getReviewItemList();
+    try {
+      const { getReviewItemList } = await import('@/app/(app)/dashboard/actions');
+      const result = await getReviewItemList();
 
-    expect(result.total).toBe(1);
-    expect(result.items).toHaveLength(1);
-    expect(result.items[0].municipalityCode).toBe('T01');
-    expect(result.items[0].mode).toBe('A');
-    expect(result.items[0].accuracy).toBeUndefined();
-    expect(errSpy).toHaveBeenCalled();
-
-    errSpy.mockRestore();
+      expect(result.total).toBe(1);
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0].municipalityCode).toBe('T01');
+      expect(result.items[0].mode).toBe('A');
+      expect(result.items[0].accuracy).toBeUndefined();
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+      errSpy.mockRestore();
+    }
   });
 });
