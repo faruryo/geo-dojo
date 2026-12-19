@@ -6,10 +6,10 @@ import type { GeometryCollection } from 'topojson-specification';
 import {
   classifyMapLoadError,
   loadGoogleMapsLibrary,
-  loadMunicipalityTopology,
   type MapLoadErrorReason,
 } from '@/lib/map/map-loaders';
 import { mergeMunicipalityFeaturesByCode } from '@/lib/map/merge-municipality-features';
+import { loadMunicipalityTopology } from '@/lib/map/municipality-topology';
 import { prefectureCenter } from '@/lib/quiz/prefecture-center';
 
 function installAuthFailureHandler(onFailure: () => void): () => void {
@@ -93,7 +93,10 @@ export function MunicipalityMap({
 
     void (async () => {
       try {
-        const [maps, topology] = await Promise.all([loadGoogleMapsLibrary(), loadMunicipalityTopology()]);
+        const [maps, topology] = await Promise.all([
+          loadGoogleMapsLibrary(),
+          loadMunicipalityTopology(prefecture),
+        ]);
         if (cancelled || !containerRef.current) return;
 
         // Initialize map once
@@ -115,13 +118,10 @@ export function MunicipalityMap({
         const data = dataLayerRef.current!;
         data.forEach((f) => data.remove(f));
 
-        const objKey = Object.keys(topology.objects)[0];
-        const fc = feature(topology, topology.objects[objKey] as GeometryCollection) as GeoJSON.FeatureCollection;
-        const prefFeatures = fc.features.filter(
-          (f) => (f.properties as Record<string, string> | null)?.pref_ja === prefecture,
-        );
+        const geomCollection = Object.values(topology.objects)[0] as GeometryCollection;
+        const fc = feature(topology, geomCollection) as GeoJSON.FeatureCollection;
 
-        const mergedFeatures = mergeMunicipalityFeaturesByCode(prefFeatures);
+        const mergedFeatures = mergeMunicipalityFeaturesByCode(fc.features);
         data.addGeoJson({ type: 'FeatureCollection', features: mergedFeatures }, { idPropertyName: 'code' });
 
         // Fit map to features so different-sized prefectures all frame nicely.

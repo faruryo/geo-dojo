@@ -1,8 +1,8 @@
 import { importLibrary, setOptions } from '@googlemaps/js-api-loader';
 import type { Topology } from 'topojson-specification';
+import { clearMunicipalityTopologyCache } from '@/lib/map/municipality-topology';
 
 export const JAPAN_TOPOJSON_URL = '/japan.topojson';
-export const MUNICIPALITY_TOPOJSON_URL = '/japan-municipalities.topojson';
 
 export type MapLoadErrorReason = 'transient' | 'fatal';
 
@@ -24,7 +24,6 @@ export function classifyMapLoadError(error: unknown): MapLoadErrorReason {
 }
 
 let japanTopologyPromise: Promise<Topology> | null = null;
-let municipalityTopologyPromise: Promise<Topology> | null = null;
 let googleMapsLibraryPromise: Promise<google.maps.MapsLibrary> | null = null;
 
 async function fetchTopology(url: string, errorMessage: string): Promise<Topology> {
@@ -50,21 +49,6 @@ export function loadJapanTopology(): Promise<Topology> {
   return promise;
 }
 
-export function loadMunicipalityTopology(): Promise<Topology> {
-  if (municipalityTopologyPromise) return municipalityTopologyPromise;
-  const promise = fetchTopology(
-    MUNICIPALITY_TOPOJSON_URL,
-    'Failed to load municipality map data',
-  ).catch((error: unknown) => {
-    if (municipalityTopologyPromise === promise) {
-      municipalityTopologyPromise = null;
-    }
-    throw error;
-  });
-  municipalityTopologyPromise = promise;
-  return promise;
-}
-
 export function loadGoogleMapsLibrary(): Promise<google.maps.MapsLibrary> {
   if (googleMapsLibraryPromise) return googleMapsLibraryPromise;
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
@@ -86,6 +70,6 @@ export function loadGoogleMapsLibrary(): Promise<google.maps.MapsLibrary> {
 
 export function resetMapLoadersForTest(): void {
   japanTopologyPromise = null;
-  municipalityTopologyPromise = null;
   googleMapsLibraryPromise = null;
+  clearMunicipalityTopologyCache();
 }

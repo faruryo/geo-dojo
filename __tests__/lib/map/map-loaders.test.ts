@@ -11,12 +11,10 @@ vi.mock('@googlemaps/js-api-loader', () => ({
 
 import {
   JAPAN_TOPOJSON_URL,
-  MUNICIPALITY_TOPOJSON_URL,
   MapLoadError,
   classifyMapLoadError,
   loadGoogleMapsLibrary,
   loadJapanTopology,
-  loadMunicipalityTopology,
   resetMapLoadersForTest,
 } from '@/lib/map/map-loaders';
 
@@ -85,23 +83,6 @@ describe('loadJapanTopology', () => {
 
     expect(recovered).toBe(sampleTopology);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('loadMunicipalityTopology', () => {
-  it('evicts rejected network promise so retry fetches /japan-municipalities.topojson again', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => sampleTopology });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await expect(loadMunicipalityTopology()).rejects.toThrow('offline');
-    const recovered = await loadMunicipalityTopology();
-
-    expect(recovered).toBe(sampleTopology);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenLastCalledWith(MUNICIPALITY_TOPOJSON_URL);
   });
 });
 

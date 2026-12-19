@@ -144,4 +144,15 @@ export default [
       'react-hooks/exhaustive-deps': 'off',
     },
   },
+  {
+    // Offline CLI scripts iterate over local public/maps/municipalities/*.topojson files.
+    files: [
+      'scripts/compact-municipality-topojson.mjs',
+      'scripts/lib/municipality-topojson.ts',
+      'scripts/split-municipality-topojson.ts',
+    ],
+    rules: {
+      'security/detect-non-literal-fs-filename': 'off',
+    },
+  },
 ];
