@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   pgTable,
   uuid,
@@ -8,6 +9,7 @@ import {
   timestamp,
   index,
   uniqueIndex,
+  check,
 } from 'drizzle-orm/pg-core';
 
 // ──────────────────────────────────────────────────────
@@ -34,6 +36,11 @@ export const municipalityQuizResults = pgTable(
       table.mode,
       table.isCorrect,
       table.municipalityCode,
+    ),
+    check('mqr_mode_check', sql`${table.mode} IN ('A', 'B', 'C', 'D')`),
+    check(
+      'mqr_answer_time_ms_check',
+      sql`${table.answerTimeMs} IS NULL OR ${table.answerTimeMs} >= 0`,
     ),
   ],
 );
@@ -84,6 +91,8 @@ export const srsRecords = pgTable(
     index('srs_user_due_idx').on(table.userId, table.dueDate),
     uniqueIndex('srs_user_code_mode_uidx').on(table.userId, table.municipalityCode, table.mode),
     index('srs_user_status_idx').on(table.userId, table.status),
+    check('srs_mode_check', sql`${table.mode} IN ('A', 'B', 'C', 'D')`),
+    check('srs_status_check', sql`${table.status} IN ('reviewing', 'graduated')`),
   ],
 );
 
