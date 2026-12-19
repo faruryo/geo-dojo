@@ -1,20 +1,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { PREFECTURE_TO_REGION } from '../lib/quiz/municipality-data';
+import { isUnassignedMunicipality } from '../lib/map/municipality-filter';
 import { readSplitMunicipalityFeatures } from './lib/municipality-topojson';
 
 const seen = new Set<string>();
 const municipalities: Array<{ code: string; name: string; prefecture: string; region: string }> = [];
 
-// Note: The split TopoJSON files exclude null-only geometries, so the two
-// `所属未定地` entries (`30000` in 和歌山県, `40000` in 福岡県) that have no
-// polygon geometry cannot be rendered on Mode D maps and are omitted here.
 for (const f of readSplitMunicipalityFeatures()) {
   const props = f.properties;
-  const code = typeof props?.code === 'string' ? props.code : undefined;
-  if (!code || seen.has(code)) continue;
-  seen.add(code);
+  const code = typeof props?.code === 'string' ? props.code : '';
   const name = typeof props?.nam_ja === 'string' ? props.nam_ja : '';
+  if (!code || isUnassignedMunicipality(code, name) || seen.has(code)) continue;
+  seen.add(code);
   const prefecture = typeof props?.pref_ja === 'string' ? props.pref_ja : '';
   const region = PREFECTURE_TO_REGION[prefecture] ?? '不明';
   municipalities.push({ code, name, prefecture, region });

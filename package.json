@@ -20,7 +20,8 @@
     "audit:dead-code": "knip --config knip.json --reporter json --no-exit-code",
     "type-check": "tsc --noEmit",
     "drizzle-kit": "drizzle-kit",
-    "db:bootstrap": "drizzle-kit migrate && tsx scripts/sync-municipality-master.ts --keep-seed-names && tsx scripts/import-municipality-kana.ts",
+    "db:bootstrap": "drizzle-kit migrate && tsx scripts/sync-municipality-master.ts --from-snapshot && tsx scripts/import-municipality-kana.ts",
+    "db:sync-estat": "tsx scripts/sync-municipality-master.ts",
     "compact:municipality-topojson": "node scripts/compact-municipality-topojson.mjs",
     "test": "vitest run",
     "test:watch": "vitest"

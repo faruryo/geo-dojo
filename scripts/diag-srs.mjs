@@ -1,9 +1,46 @@
-// Read-only diagnostic for srs_records state on production.
+// Read-only diagnostic for srs_records state.
+// Defaults to the active environment / .env.local (without overriding existing env vars).
+// Pass --env-file <path> to target another environment (e.g. --env-file .env.prod.local).
 // Prints only aggregates / non-PII timestamps. No secrets echoed.
-import 'dotenv/config';
 import postgres from 'postgres';
 import { config } from 'dotenv';
-config({ path: '.env.prod.local', override: true });
+
+function parseEnvFileArg(argv) {
+  let envFile = null;
+  let expectValue = false;
+  for (const arg of argv) {
+    if (expectValue) {
+      envFile = arg;
+      expectValue = false;
+      continue;
+    }
+    if (arg === '--env-file') {
+      expectValue = true;
+      continue;
+    }
+    if (arg.startsWith('--env-file=')) {
+      envFile = arg.slice('--env-file='.length);
+    }
+  }
+  if (expectValue || envFile === '') {
+    throw new Error('--env-file requires a file path');
+  }
+  return envFile;
+}
+
+const envFile = parseEnvFileArg(process.argv.slice(2));
+if (envFile) {
+  const result = config({ path: envFile, override: true });
+  if (result.error) {
+    throw new Error(`Failed to load env file "${envFile}": ${result.error.message}`);
+  }
+} else {
+  config({ path: '.env.local', override: false });
+}
+
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL not set');
+}
 
 const sql = postgres(process.env.DATABASE_URL, { prepare: false });
 
