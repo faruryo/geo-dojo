@@ -5,7 +5,7 @@ import { db } from '@/lib/db';
 import { municipalityQuizResults, municipalityMaster, type MunicipalityMaster } from '@/lib/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { checkRateLimit } from '@/lib/quiz/rate-limit';
-import { getValidCodes } from '@/lib/quiz/validation';
+import { getCanonicalMunicipalityMap, type CanonicalMunicipality } from '@/lib/quiz/validation';
 import { upsertSrsRecord } from '@/lib/quiz/srs/record-service';
 import { buildLearnerState } from '@/lib/quiz/recommendation/state-builder';
 import { generateRecommendation } from '@/lib/quiz/recommendation/engine';
@@ -44,7 +44,26 @@ function validateBasicBatch(results: SaveMunicipalityQuizResultInput[]): Municip
   return firstMode;
 }
 
-async function validateModeABatch(results: SaveMunicipalityQuizResultInput[]): Promise<void> {
+type CanonicalMunicipalityMap = Map<string, CanonicalMunicipality>;
+
+function applyCanonicalFields(
+  results: SaveMunicipalityQuizResultInput[],
+  masterMap: CanonicalMunicipalityMap,
+): SaveMunicipalityQuizResultInput[] {
+  return results.map((r) => {
+    const canonical = masterMap.get(r.municipalityCode);
+    if (!canonical) {
+      throw new Error('Invalid municipality code');
+    }
+    return {
+      ...r,
+      municipalityName: canonical.name,
+      prefecture: canonical.prefecture,
+    };
+  });
+}
+
+async function validateModeABatch(results: SaveMunicipalityQuizResultInput[]): Promise<CanonicalMunicipalityMap> {
   if (results.length < 1 || results.length > 10) {
     throw new Error('Mode A batch size must be between 1 and 10');
   }
@@ -103,15 +122,23 @@ async function validateModeABatch(results: SaveMunicipalityQuizResultInput[]): P
   ) {
     throw new Error('Mode A batch must contain one representative code for each eligible prefecture');
   }
+
+  return new Map(
+    masterRows.map((row) => [row.code, { name: row.name, prefecture: row.prefecture }]),
+  );
 }
 
-async function validateNonAModeBatch(results: SaveMunicipalityQuizResultInput[]): Promise<void> {
+async function validateNonAModeBatch(results: SaveMunicipalityQuizResultInput[]): Promise<CanonicalMunicipalityMap> {
   if (results.length !== 1) {
     throw new Error('Mode B, C, and D must have exactly 1 result');
   }
   const item = results[0];
   const [masterRow] = await db
-    .select({ code: municipalityMaster.code })
+    .select({
+      code: municipalityMaster.code,
+      name: municipalityMaster.name,
+      prefecture: municipalityMaster.prefecture,
+    })
     .from(municipalityMaster)
     .where(eq(municipalityMaster.code, item.municipalityCode))
     .limit(1);
@@ -119,6 +146,8 @@ async function validateNonAModeBatch(results: SaveMunicipalityQuizResultInput[])
   if (!masterRow) {
     throw new Error('Invalid municipality code');
   }
+
+  return new Map([[masterRow.code, { name: masterRow.name, prefecture: masterRow.prefecture }]]);
 }
 
 export async function saveMunicipalityQuizResults(
@@ -129,17 +158,16 @@ export async function saveMunicipalityQuizResults(
     if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
 
     const mode = validateBasicBatch(results);
-    if (mode === 'A') {
-      await validateModeABatch(results);
-    } else {
-      await validateNonAModeBatch(results);
-    }
+    const masterMap = mode === 'A'
+      ? await validateModeABatch(results)
+      : await validateNonAModeBatch(results);
+    const canonicalResults = applyCanonicalFields(results, masterMap);
 
     const serverAnsweredAt = new Date();
     const srsSkippedCodes: string[] = [];
     await db.transaction(async (tx) => {
       await tx.insert(municipalityQuizResults).values(
-        results.map((r) => ({
+        canonicalResults.map((r) => ({
           userId,
           municipalityCode: r.municipalityCode,
           municipalityName: r.municipalityName,
@@ -151,7 +179,7 @@ export async function saveMunicipalityQuizResults(
         })),
       );
 
-      for (const r of results) {
+      for (const r of canonicalResults) {
         if ((await upsertSrsRecord(userId, r, tx)) === 'skipped') srsSkippedCodes.push(r.municipalityCode);
       }
     });
@@ -188,24 +216,31 @@ export async function saveMunicipalityQuizResult(input: {
       throw new Error('Mode A results must be saved via saveMunicipalityQuizResults batch action');
     }
 
-    // Validate municipality code against master data
-    if (!(await getValidCodes()).has(input.municipalityCode)) throw new Error('Invalid municipality code');
+    // Validate municipality code and resolve canonical fields against master data
+    const canonical = (await getCanonicalMunicipalityMap()).get(input.municipalityCode);
+    if (!canonical) throw new Error('Invalid municipality code');
 
     // Strict boolean check
     if (typeof input.isCorrect !== 'boolean') throw new Error('Invalid isCorrect');
 
+    const canonicalInput = {
+      ...input,
+      municipalityName: canonical.name,
+      prefecture: canonical.prefecture,
+    };
+
     await db.insert(municipalityQuizResults).values({
       userId,
-      municipalityCode: input.municipalityCode,
-      municipalityName: input.municipalityName,
-      prefecture: input.prefecture,
-      mode: input.mode,
-      isCorrect: input.isCorrect,
-      answerTimeMs: normalizeAnswerTimeMs(input.answerTimeMs),
+      municipalityCode: canonicalInput.municipalityCode,
+      municipalityName: canonicalInput.municipalityName,
+      prefecture: canonicalInput.prefecture,
+      mode: canonicalInput.mode,
+      isCorrect: canonicalInput.isCorrect,
+      answerTimeMs: normalizeAnswerTimeMs(canonicalInput.answerTimeMs),
     });
 
     try {
-      await upsertSrsRecord(userId, input);
+      await upsertSrsRecord(userId, canonicalInput);
     } catch (srsErr) {
       console.error('[saveMunicipalityQuizResult] srs failed after quiz insert', {
         code: input.municipalityCode,
