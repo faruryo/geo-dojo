@@ -9,6 +9,7 @@ import type {
   Question,
   SingleQuestion,
 } from '@/components/quiz/use-quiz-session';
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 import type { Municipality } from '@/lib/quiz/municipality-data';
 
 (globalThis as unknown as Record<string, boolean>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -65,7 +66,7 @@ const UNPICKED = modeB.choices.filter((c) => c !== CORRECT_ANSWER && c !== WRONG
 
 function sessionFor(
   current: Question,
-  modeDFailed = false,
+  modeDMapError: MapLoadErrorReason | null = null,
   feedback: FeedbackState = 'idle',
   selectedChoice: string | null = null,
 ) {
@@ -73,7 +74,8 @@ function sessionFor(
     qIdx: 0,
     currentQuestion: current,
     feedback,
-    modeDFailed,
+    modeDMapError,
+    retryNonce: 0,
     selectedPrefectures: new Set<string>(),
     selectedChoice,
     correctCodes: [],
@@ -86,7 +88,8 @@ function sessionFor(
     handleModeASubmit: () => {},
     handleChoice: () => {},
     handleDTap: () => {},
-    handleModeDFallback: () => {},
+    handleModeDMapError: () => {},
+    handleModeDMapRetry: () => {},
     intro: {
       phase: 'steady' as const,
       plan: {
@@ -107,7 +110,7 @@ let root: Root;
 
 function render(
   current: Question,
-  modeDFailed = false,
+  modeDMapError: MapLoadErrorReason | null = null,
   feedback: FeedbackState = 'idle',
   selectedChoice: string | null = null,
 ) {
@@ -115,7 +118,7 @@ function render(
     root.render(
       <ImmersiveQuizView
         questions={questions}
-        session={sessionFor(current, modeDFailed, feedback, selectedChoice)}
+        session={sessionFor(current, modeDMapError, feedback, selectedChoice)}
         onAbort={() => {}}
       />,
     );
@@ -209,7 +212,7 @@ describe('復習セッションの枠', () => {
   });
 
   it('4択の文字を色分けしない（帯の上で赤が 7:1 に届かない）', () => {
-    render(modeB, false, 'incorrect', WRONG_PICK);
+    render(modeB, null, 'incorrect', WRONG_PICK);
 
     const buttons = [...host.querySelectorAll('footer button')].filter((b) =>
       modeB.choices.some((c) => b.textContent?.includes(c)),
@@ -224,7 +227,7 @@ describe('復習セッションの枠', () => {
   });
 
   it('正解と選んだ誤答だけに印を付ける（色に依存しない判別）', () => {
-    render(modeB, false, 'incorrect', WRONG_PICK);
+    render(modeB, null, 'incorrect', WRONG_PICK);
 
     // 帯のフィードバック行も同じ印を出すので、選択肢のボタン単位で見る。
     // 読み上げ用の「正解。」がボタンの文字列に混ざるため、ラベルは包含で引く。
@@ -250,14 +253,34 @@ describe('復習セッションの枠', () => {
     expect(host.querySelector('[data-testid="stage-map-d"]')).not.toBeNull();
   });
 
-  it('モード D が4択へ落ちても枠は維持する', () => {
+  it('モード D の一時的エラー時は枠を維持し、4択を出さずに再試行と設定に戻るを表示する', () => {
     render(modeD);
-    const beforeFallback = frameShape();
+    const beforeError = frameShape();
 
-    render(modeD, true);
+    render(modeD, 'transient');
 
-    expect(frameShape()).toEqual(beforeFallback);
-    expect(choiceLabels()).toEqual(modeD.choices);
-    expect(host.textContent).toContain('地図データの読み込みに失敗しました');
+    expect(frameShape()).toEqual(beforeError);
+    expect(choiceLabels()).toEqual([]);
+    expect(host.querySelector('[data-testid="stage-map-d"]')).toBeNull();
+    expect(host.textContent).toContain('地図の読み込みに失敗しました');
+    expect(host.textContent).toContain('再試行');
+    expect(host.textContent).toContain('設定に戻る');
+    expect(host.textContent).not.toContain('モードCで遊ぶ');
+  });
+
+  it('モード D の致命的エラー時は枠を維持し、再試行なしで設定に戻るとモードCリンクを表示する', () => {
+    render(modeD);
+    const beforeError = frameShape();
+
+    render(modeD, 'fatal');
+
+    expect(frameShape()).toEqual(beforeError);
+    expect(choiceLabels()).toEqual([]);
+    expect(host.querySelector('[data-testid="stage-map-d"]')).toBeNull();
+    expect(host.textContent).toContain('地図を表示できません');
+    expect(host.textContent).not.toContain('再試行');
+    expect(host.textContent).toContain('設定に戻る');
+    const modeCLink = host.querySelector<HTMLAnchorElement>('a[href="/quiz/municipality/c"]');
+    expect(modeCLink?.textContent).toContain('モードCで遊ぶ');
   });
 });
