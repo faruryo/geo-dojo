@@ -13,9 +13,9 @@ export default process.env.NODE_ENV === 'development'
   : withSerwist({
       swSrc: 'app/sw.ts',
       swDest: 'public/sw.js',
-      // Large map files exceed workbox's 2MB precache limit and cause webpack to hang.
-      // They are handled by CacheFirst runtime caching in sw.ts instead.
-      exclude: [/japan-municipalities\.topojson$/, /municipalities\.json$/],
+      // Large map files are handled by CacheFirst runtime caching in sw.ts instead of precaching.
+      exclude: [/\/maps\/municipalities\/.*\.topojson$/, /municipalities\.json$/],
+      globPublicPatterns: ['!(maps)/**/*', '!(municipalities.json)'],
       manifestTransforms: [
         (manifestEntries) => ({
           manifest: [

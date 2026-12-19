@@ -20,7 +20,8 @@ const serwist = new Serwist({
       // 地図データは CacheFirst で30日キャッシュ（憲法 II 条: 部分オフライン対応）
       matcher: ({ url }: { url: URL }) =>
         url.pathname.endsWith('japan.topojson') ||
-        url.pathname.endsWith('japan-municipalities.topojson') ||
+        (url.pathname.startsWith('/maps/municipalities/') &&
+          url.pathname.endsWith('.topojson')) ||
         url.pathname.endsWith('municipalities.json'),
       handler: new CacheFirst({
         cacheName: 'map-data',
