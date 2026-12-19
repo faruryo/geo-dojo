@@ -3,11 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import { feature } from 'topojson-client';
-import type { Topology, GeometryCollection } from 'topojson-specification';
+import type { GeometryCollection } from 'topojson-specification';
 import { mergeMunicipalityFeaturesByCode } from '@/lib/map/merge-municipality-features';
+import { loadMunicipalityTopology } from '@/lib/map/municipality-topology';
 import { prefectureCenter } from '@/lib/quiz/prefecture-center';
-
-const GEO_URL = '/japan-municipalities.topojson';
 
 interface MunicipalityMapProps {
   prefecture: string;
@@ -20,7 +19,6 @@ interface MunicipalityMapProps {
 }
 
 let mapsLibraryPromise: Promise<google.maps.MapsLibrary> | null = null;
-let topologyPromise: Promise<Topology> | null = null;
 
 function getMapsLibrary(): Promise<google.maps.MapsLibrary> {
   if (mapsLibraryPromise) return mapsLibraryPromise;
@@ -31,15 +29,6 @@ function getMapsLibrary(): Promise<google.maps.MapsLibrary> {
   setOptions({ key: apiKey, v: 'weekly' });
   mapsLibraryPromise = importLibrary('maps');
   return mapsLibraryPromise;
-}
-
-function getTopology(): Promise<Topology> {
-  if (topologyPromise) return topologyPromise;
-  topologyPromise = fetch(GEO_URL).then((r) => {
-    if (!r.ok) throw new Error('Failed to load municipality map data');
-    return r.json();
-  });
-  return topologyPromise;
 }
 
 export function MunicipalityMap({
@@ -78,7 +67,10 @@ export function MunicipalityMap({
 
     void (async () => {
       try {
-        const [maps, topology] = await Promise.all([getMapsLibrary(), getTopology()]);
+        const [maps, topology] = await Promise.all([
+          getMapsLibrary(),
+          loadMunicipalityTopology(prefecture),
+        ]);
         if (cancelled || !containerRef.current) return;
 
         // Initialize map once
@@ -113,13 +105,10 @@ export function MunicipalityMap({
         const data = dataLayerRef.current!;
         data.forEach((f) => data.remove(f));
 
-        const objKey = Object.keys(topology.objects)[0];
-        const fc = feature(topology, topology.objects[objKey] as GeometryCollection) as GeoJSON.FeatureCollection;
-        const prefFeatures = fc.features.filter(
-          (f) => (f.properties as Record<string, string> | null)?.pref_ja === prefecture,
-        );
+        const geomCollection = Object.values(topology.objects)[0] as GeometryCollection;
+        const fc = feature(topology, geomCollection) as GeoJSON.FeatureCollection;
 
-        const mergedFeatures = mergeMunicipalityFeaturesByCode(prefFeatures);
+        const mergedFeatures = mergeMunicipalityFeaturesByCode(fc.features);
         data.addGeoJson({ type: 'FeatureCollection', features: mergedFeatures }, { idPropertyName: 'code' });
 
         // Fit map to features so different-sized prefectures all frame nicely.
