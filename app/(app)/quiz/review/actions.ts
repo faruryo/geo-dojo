@@ -1,6 +1,8 @@
 'use server';
 
 import { requireUserId } from '@/lib/auth/current-user';
+import { checkRateLimit } from '@/lib/quiz/rate-limit';
+import { clampInt } from '@/lib/utils/clamp-int';
 import { db } from '@/lib/db';
 import { srsRecords, municipalityMaster, municipalityQuizResults } from '@/lib/db/schema';
 import { sql, eq, and, inArray } from 'drizzle-orm';
@@ -25,8 +27,9 @@ export type DueReviewItem = {
 };
 
 export async function getDueReviewItems(opts?: { limit?: number }): Promise<DueReviewItem[]> {
-  const limit = opts?.limit ?? 20;
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
+  const limit = clampInt(opts?.limit, 20, 1, 100);
 
   const rows = await db
     .select({
@@ -104,6 +107,7 @@ function queryWrongAnswerKeys(userId: string, codes: string[]) {
 export async function getSrsSnapshot(input: SrsSnapshotKey[]): Promise<SrsSnapshotEntry[]> {
   try {
     const userId = await requireUserId();
+    if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
     const keys = validateSrsSnapshotKeys(input);
     const codes = [...new Set(keys.map((k) => k.municipalityCode))];
 
