@@ -22,7 +22,7 @@ let mapsLibraryPromise: Promise<google.maps.MapsLibrary> | null = null;
 
 function getMapsLibrary(): Promise<google.maps.MapsLibrary> {
   if (mapsLibraryPromise) return mapsLibraryPromise;
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
+  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY?.trim();
   if (!apiKey) {
     return Promise.reject(new Error('NEXT_PUBLIC_GOOGLE_MAPS_API_KEY is not set'));
   }
