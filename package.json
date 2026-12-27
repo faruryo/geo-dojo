@@ -83,6 +83,7 @@
   },
   "pnpm": {
     "overrides": {
+      "es-toolkit": ">=1.53.1",
       "postcss": ">=8.5.18"
     }
   }
