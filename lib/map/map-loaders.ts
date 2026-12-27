@@ -51,7 +51,7 @@ export function loadJapanTopology(): Promise<Topology> {
 
 export function loadGoogleMapsLibrary(): Promise<google.maps.MapsLibrary> {
   if (googleMapsLibraryPromise) return googleMapsLibraryPromise;
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
+  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY?.trim();
   if (!apiKey) {
     return Promise.reject(
       new MapLoadError('fatal', 'NEXT_PUBLIC_GOOGLE_MAPS_API_KEY is not set'),

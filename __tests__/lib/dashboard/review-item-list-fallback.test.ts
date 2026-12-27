@@ -16,6 +16,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
+vi.mock('server-only', () => ({}));
+
 const hasDb = !!process.env.DATABASE_URL;
 const TEST_USER_ID = randomUUID();
 
