@@ -101,6 +101,212 @@ function queryWrongAnswerKeys(userId: string, codes: string[]) {
     );
 }
 
+export type DueReviewBatch = {
+  items: DueReviewItem[];
+  preSnapshot: SrsSnapshotEntry[];
+};
+
+type DueBatchRow = {
+  municipalityCode: string;
+  municipalityName: string;
+  prefecture: string;
+  mode: string;
+  easeFactor: number;
+  repetition: number;
+  interval: number;
+  status: string;
+  dueDate: Date | string;
+  lastReviewedAt: Date | string | null;
+  kana: string | null;
+  masterName: string | null;
+};
+
+type ModeASiblingRow = {
+  municipalityCode: string;
+  easeFactor: number | null;
+  repetition: number | null;
+  interval: number | null;
+  status: string | null;
+  dueDate: Date | string | null;
+  lastReviewedAt: Date | string | null;
+};
+
+function toSnapshotRecord(row: {
+  easeFactor: number;
+  repetition: number;
+  interval: number;
+  status: string;
+  dueDate: Date | string;
+  lastReviewedAt: Date | string | null;
+}): SrsSnapshotRecord {
+  return {
+    easeFactor: row.easeFactor,
+    repetition: row.repetition,
+    interval: row.interval,
+    status: row.status as SrsStatus,
+    dueDate: toIso(row.dueDate),
+    lastReviewedAt: row.lastReviewedAt ? toIso(row.lastReviewedAt) : null,
+  };
+}
+
+function queryDueBatchRows(userId: string, limit: number): Promise<DueBatchRow[]> {
+  return db
+    .select({
+      municipalityCode: srsRecords.municipalityCode,
+      municipalityName: srsRecords.municipalityName,
+      prefecture: srsRecords.prefecture,
+      mode: srsRecords.mode,
+      easeFactor: srsRecords.easeFactor,
+      repetition: srsRecords.repetition,
+      interval: srsRecords.interval,
+      status: srsRecords.status,
+      dueDate: srsRecords.dueDate,
+      lastReviewedAt: srsRecords.lastReviewedAt,
+      kana: municipalityMaster.kana,
+      masterName: municipalityMaster.name,
+    })
+    .from(srsRecords)
+    .leftJoin(municipalityMaster, eq(srsRecords.municipalityCode, municipalityMaster.code))
+    .where(dueReviewCondition(userId))
+    .orderBy(sql`random()`)
+    .limit(limit);
+}
+
+function queryModeASiblingSnapshots(userId: string, modeANames: string[]): Promise<ModeASiblingRow[]> {
+  return db
+    .select({
+      municipalityCode: municipalityMaster.code,
+      easeFactor: srsRecords.easeFactor,
+      repetition: srsRecords.repetition,
+      interval: srsRecords.interval,
+      status: srsRecords.status,
+      dueDate: srsRecords.dueDate,
+      lastReviewedAt: srsRecords.lastReviewedAt,
+    })
+    .from(municipalityMaster)
+    .leftJoin(
+      srsRecords,
+      and(
+        eq(srsRecords.municipalityCode, municipalityMaster.code),
+        eq(srsRecords.userId, userId),
+        eq(srsRecords.mode, 'A'),
+      ),
+    )
+    .where(inArray(municipalityMaster.name, modeANames));
+}
+
+function buildPreSnapshot(
+  dueRows: readonly DueBatchRow[],
+  siblingRows: readonly ModeASiblingRow[],
+  wrongRows: readonly { municipalityCode: string; mode: string }[],
+): SrsSnapshotEntry[] {
+  const keys: SrsSnapshotKey[] = [];
+  const seen = new Set<string>();
+  const recordById = new Map<string, SrsSnapshotRecord>();
+
+  const addKey = (key: SrsSnapshotKey) => {
+    const id = srsKeyId(key);
+    if (!seen.has(id)) {
+      seen.add(id);
+      keys.push(key);
+    }
+    return id;
+  };
+
+  for (const r of dueRows) {
+    const id = addKey({ municipalityCode: r.municipalityCode, mode: r.mode as SrsSnapshotKey['mode'] });
+    recordById.set(id, toSnapshotRecord(r));
+  }
+
+  for (const s of siblingRows) {
+    const id = addKey({ municipalityCode: s.municipalityCode, mode: 'A' });
+    if (
+      !recordById.has(id) &&
+      s.status !== null &&
+      s.easeFactor !== null &&
+      s.repetition !== null &&
+      s.interval !== null &&
+      s.dueDate !== null
+    ) {
+      recordById.set(
+        id,
+        toSnapshotRecord({
+          easeFactor: s.easeFactor,
+          repetition: s.repetition,
+          interval: s.interval,
+          status: s.status,
+          dueDate: s.dueDate,
+          lastReviewedAt: s.lastReviewedAt,
+        }),
+      );
+    }
+  }
+
+  const wrongIds = new Set(
+    wrongRows.map((r) =>
+      srsKeyId({ municipalityCode: r.municipalityCode, mode: r.mode as SrsSnapshotKey['mode'] }),
+    ),
+  );
+
+  return keys.map((key) => {
+    const id = srsKeyId(key);
+    return { ...key, record: recordById.get(id) ?? null, everWrong: wrongIds.has(id) };
+  });
+}
+
+/**
+ * 復習バッチの due 問題一覧と回答前 SRS スナップショットを 1 回の Server Action で取得する。
+ * Mode A は同名他県コードのスナップショットと誤答歴も含めて返す。
+ */
+export async function getDueReviewBatch(opts?: { limit?: number }): Promise<DueReviewBatch> {
+  const limit = opts?.limit ?? 20;
+  try {
+    const userId = await requireUserId();
+    const dueRows = await queryDueBatchRows(userId, limit);
+    if (dueRows.length === 0) {
+      return { items: [], preSnapshot: [] };
+    }
+
+    const modeANames = [
+      ...new Set(
+        dueRows
+          .filter((r) => r.mode === 'A')
+          .map((r) => r.masterName ?? r.municipalityName),
+      ),
+    ];
+
+    const siblingRows =
+      modeANames.length > 0 ? await queryModeASiblingSnapshots(userId, modeANames) : [];
+
+    const allCodes = [
+      ...new Set([
+        ...dueRows.map((r) => r.municipalityCode),
+        ...siblingRows.map((s) => s.municipalityCode),
+      ]),
+    ];
+    const wrongRows = await queryWrongAnswerKeys(userId, allCodes);
+
+    const items: DueReviewItem[] = dueRows.map((r) => ({
+      municipalityCode: r.municipalityCode,
+      municipalityName: r.municipalityName,
+      prefecture: r.prefecture,
+      mode: r.mode as 'A' | 'B' | 'C' | 'D',
+      interval: r.interval,
+      dueDate: r.dueDate instanceof Date ? r.dueDate.toISOString() : String(r.dueDate),
+      kana: r.kana ?? undefined,
+    }));
+
+    const preSnapshot = buildPreSnapshot(dueRows, siblingRows, wrongRows);
+    return { items, preSnapshot };
+  } catch (e) {
+    console.error('[getDueReviewBatch] failed', {
+      limit,
+      error: e instanceof Error ? `${e.name}: ${e.message}` : String(e),
+    });
+    throw e;
+  }
+}
+
 export async function getSrsSnapshot(input: SrsSnapshotKey[]): Promise<SrsSnapshotEntry[]> {
   try {
     const userId = await requireUserId();

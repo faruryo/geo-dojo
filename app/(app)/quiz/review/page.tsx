@@ -13,7 +13,7 @@ import { UpcomingReviewMini } from '@/components/quiz/upcoming-review-mini';
 import { QuizResultCard } from '@/components/quiz/quiz-result-card';
 import { ReviewOutcomeDetails, ReviewOutcomeSummary } from '@/components/quiz/review-outcome-section';
 import { toWeakResultItem } from '@/lib/quiz/quiz-results';
-import { getDueReviewItems, getSrsSnapshot } from './actions';
+import { getDueReviewBatch, getSrsSnapshot, type DueReviewBatch } from './actions';
 import { buildReviewQuestions } from '@/lib/quiz/review-questions';
 import { QuizRunner } from '@/components/quiz/quiz-runner';
 import type { Question } from '@/components/quiz/quiz-runner';
@@ -27,6 +27,7 @@ type Phase = 'loading' | 'empty' | 'playing' | 'result';
 export default function ReviewPage() {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>('loading');
+  const [pendingBatch, setPendingBatch] = useState<DueReviewBatch | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [results, setResults] = useState<QuizResultEntry[]>([]);
   const [outcomeState, setOutcomeState] = useState<OutcomeState>({ status: 'unavailable' });
@@ -36,7 +37,9 @@ export default function ReviewPage() {
   const queryClient = useQueryClient();
 
   const { data: masterData, isLoading: masterLoading } = useMunicipalityMaster();
-  const { data: dueSummaryData, isLoading: dueSummaryLoading } = useDueReviewSummary();
+  const { data: dueSummaryData, isLoading: dueSummaryLoading } = useDueReviewSummary({
+    enabled: phase === 'result',
+  });
 
   const allMunicipalities: Municipality[] = useMemo(
     () =>
@@ -52,32 +55,53 @@ export default function ReviewPage() {
     [masterData],
   );
 
-  const loadBatch = useCallback(async () => {
-    try {
-      const items = await getDueReviewItems({ limit: 20 });
-      if (items.length === 0) {
-        setPhase('empty');
-        return;
-      }
+  useEffect(() => {
+    if (phase !== 'loading') return;
+    let cancelled = false;
+    setPendingBatch(null);
 
-      const qs = buildReviewQuestions(items, allMunicipalities);
-      if (qs.length === 0) {
-        setPhase('empty');
-        return;
-      }
+    void getDueReviewBatch({ limit: 20 })
+      .then((batch) => {
+        if (cancelled) return;
+        if (batch.items.length === 0) {
+          setPhase('empty');
+          return;
+        }
+        setPendingBatch(batch);
+      })
+      .catch(() => {
+        if (!cancelled) setPhase('empty');
+      });
 
-      if (!(await outcomeFlow.startBatch(qs))) return;
-      setQuestions(qs);
-      setPhase('playing');
-    } catch {
-      setPhase('empty');
-    }
-  }, [allMunicipalities, outcomeFlow]);
+    return () => {
+      cancelled = true;
+    };
+  }, [phase]);
 
   useEffect(() => {
-    if (masterLoading || allMunicipalities.length === 0 || phase !== 'loading') return;
-    void loadBatch();
-  }, [masterLoading, allMunicipalities, phase, loadBatch]);
+    if (phase !== 'loading' || !pendingBatch || masterLoading || allMunicipalities.length === 0) {
+      return;
+    }
+
+    const qs = buildReviewQuestions(pendingBatch.items, allMunicipalities);
+    if (qs.length === 0) {
+      setPendingBatch(null);
+      setPhase('empty');
+      return;
+    }
+
+    let cancelled = false;
+    void outcomeFlow.startBatch(qs, pendingBatch.preSnapshot).then((started) => {
+      if (cancelled || !started) return;
+      setPendingBatch(null);
+      setQuestions(qs);
+      setPhase('playing');
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, pendingBatch, masterLoading, allMunicipalities, outcomeFlow]);
 
   const handleComplete = useCallback(
     async (completedResults: QuizResultEntry[], saveMeta?: readonly QuestionSaveMeta[]) => {
@@ -152,6 +176,7 @@ export default function ReviewPage() {
             className="w-full"
             onClick={() => {
               outcomeFlow.reset();
+              setPendingBatch(null);
               setPhase('loading');
             }}
           >

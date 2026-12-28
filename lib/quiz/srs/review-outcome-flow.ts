@@ -52,11 +52,21 @@ export function createReviewOutcomeFlow({ fetchSnapshot, onChange, now = () => n
     /**
      * 1問目の保存より先に解決させること。遅れると回答後の値を回答前として読んでしまう。
      * 取得中に別の startBatch / reset が走っていたら false を返し、呼び出し側はその問題で出題を始めない。
+     * preSnapshot が渡された場合は fetchSnapshot を呼ばずにそのまま使う。
      */
-    async startBatch(questions: readonly Question[]): Promise<boolean> {
+    async startBatch(
+      questions: readonly Question[],
+      preSnapshot?: readonly SrsSnapshotEntry[],
+    ): Promise<boolean> {
       seq += 1;
       const id = seq;
-      const pre = await load(collectSrsKeys(questions));
+      const keys = collectSrsKeys(questions);
+      let pre: SrsSnapshotEntry[] | null;
+      if (preSnapshot !== undefined) {
+        pre = keys.length > MAX_SNAPSHOT_KEYS ? null : [...preSnapshot];
+      } else {
+        pre = await load(keys);
+      }
       if (id !== seq) return false;
       active = { id, questions, pre };
       return true;
