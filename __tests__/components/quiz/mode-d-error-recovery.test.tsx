@@ -61,6 +61,64 @@ describe('nextModeDMapErrorOnAdvance', () => {
   });
 });
 
+interface ModeDRecoveryHarnessProps {
+  handleChoice: (choice: string, mode: 'B' | 'C') => void;
+  onAbort?: () => void;
+  advanceRef?: React.RefObject<(() => void) | null>;
+}
+
+function ModeDRecoveryHarness({
+  handleChoice,
+  onAbort = () => {},
+  advanceRef,
+}: Readonly<ModeDRecoveryHarnessProps>) {
+  const state = useQuizState(modeDQuestions.length, vi.fn());
+  const currentQuestion = modeDQuestions[state.qIdx] ?? null;
+  const handleModeDMapError = React.useCallback(
+    (reason: MapLoadErrorReason) => {
+      state.setModeDMapError((prev) => (prev === 'fatal' ? 'fatal' : reason));
+    },
+    [state],
+  );
+  const handleModeDMapRetry = React.useCallback(() => {
+    state.setModeDMapError(null);
+    state.setRetryNonce((n) => n + 1);
+  }, [state]);
+
+  React.useEffect(() => {
+    if (advanceRef) {
+      advanceRef.current = () => state.advanceQuestion([]);
+    }
+  }, [advanceRef, state]);
+
+  return (
+    <ImmersiveQuizView
+      questions={modeDQuestions}
+      onAbort={onAbort}
+      session={{
+        ...state,
+        currentQuestion,
+        timeLeft: 30,
+        streak: 0,
+        designatedCityMap: new Map(),
+        handlePrefectureTap: vi.fn(),
+        handleClearPrefectures: vi.fn(),
+        handleModeASubmit: vi.fn(),
+        handleChoice,
+        handleDTap: vi.fn(),
+        handleModeDMapError,
+        handleModeDMapRetry,
+        intro: {
+          phase: 'steady',
+          plan: resolveIntroPlan(false),
+          settled: true,
+          requestIntro: vi.fn(),
+        },
+      }}
+    />
+  );
+}
+
 describe('Mode D error recovery in ImmersiveQuizView + useQuizState', () => {
   let host: HTMLDivElement;
   let root: Root;
@@ -82,50 +140,8 @@ describe('Mode D error recovery in ImmersiveQuizView + useQuizState', () => {
     const handleChoice = vi.fn();
     const onAbort = vi.fn();
 
-    function Harness() {
-      const state = useQuizState(modeDQuestions.length, vi.fn());
-      const currentQuestion = modeDQuestions[state.qIdx] ?? null;
-      const handleModeDMapError = React.useCallback(
-        (reason: MapLoadErrorReason) => {
-          state.setModeDMapError((prev) => (prev === 'fatal' ? 'fatal' : reason));
-        },
-        [state],
-      );
-      const handleModeDMapRetry = React.useCallback(() => {
-        state.setModeDMapError(null);
-        state.setRetryNonce((n) => n + 1);
-      }, [state]);
-
-      return (
-        <ImmersiveQuizView
-          questions={modeDQuestions}
-          onAbort={onAbort}
-          session={{
-            ...state,
-            currentQuestion,
-            timeLeft: 30,
-            streak: 0,
-            designatedCityMap: new Map(),
-            handlePrefectureTap: vi.fn(),
-            handleClearPrefectures: vi.fn(),
-            handleModeASubmit: vi.fn(),
-            handleChoice,
-            handleDTap: vi.fn(),
-            handleModeDMapError,
-            handleModeDMapRetry,
-            intro: {
-              phase: 'steady',
-              plan: resolveIntroPlan(false),
-              settled: true,
-              requestIntro: vi.fn(),
-            },
-          }}
-        />
-      );
-    }
-
     act(() => {
-      root.render(<Harness />);
+      root.render(<ModeDRecoveryHarness handleChoice={handleChoice} onAbort={onAbort} />);
     });
     expect(mapMountCount).toBe(1);
 
@@ -152,48 +168,11 @@ describe('Mode D error recovery in ImmersiveQuizView + useQuizState', () => {
   });
 
   it('latches fatal error across advanceQuestion without remounting MunicipalityMapView', () => {
-    let triggerAdvance: (() => void) | null = null;
+    const advanceRef: React.RefObject<(() => void) | null> = { current: null };
     const handleChoice = vi.fn();
 
-    function Harness() {
-      const state = useQuizState(modeDQuestions.length, vi.fn());
-      triggerAdvance = () => state.advanceQuestion([]);
-      const currentQuestion = modeDQuestions[state.qIdx] ?? null;
-
-      return (
-        <ImmersiveQuizView
-          questions={modeDQuestions}
-          onAbort={vi.fn()}
-          session={{
-            ...state,
-            currentQuestion,
-            timeLeft: 30,
-            streak: 0,
-            designatedCityMap: new Map(),
-            handlePrefectureTap: vi.fn(),
-            handleClearPrefectures: vi.fn(),
-            handleModeASubmit: vi.fn(),
-            handleChoice,
-            handleDTap: vi.fn(),
-            handleModeDMapError: (reason) =>
-              state.setModeDMapError((prev) => (prev === 'fatal' ? 'fatal' : reason)),
-            handleModeDMapRetry: () => {
-              state.setModeDMapError(null);
-              state.setRetryNonce((n) => n + 1);
-            },
-            intro: {
-              phase: 'steady',
-              plan: resolveIntroPlan(false),
-              settled: true,
-              requestIntro: vi.fn(),
-            },
-          }}
-        />
-      );
-    }
-
     act(() => {
-      root.render(<Harness />);
+      root.render(<ModeDRecoveryHarness handleChoice={handleChoice} advanceRef={advanceRef} />);
     });
     expect(mapMountCount).toBe(1);
 
@@ -205,7 +184,7 @@ describe('Mode D error recovery in ImmersiveQuizView + useQuizState', () => {
 
     // Advancing to question 2 must keep fatal latched and NOT remount MunicipalityMapView
     act(() => {
-      triggerAdvance?.();
+      advanceRef.current?.();
     });
 
     expect(mapMountCount).toBe(1);

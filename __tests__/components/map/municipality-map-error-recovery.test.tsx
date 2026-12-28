@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const importLibraryMock = vi.fn<() => Promise<google.maps.MapsLibrary>>();
@@ -13,6 +12,7 @@ vi.mock('@googlemaps/js-api-loader', () => ({
 
 import { MunicipalityMap } from '@/components/map/MunicipalityMap';
 import { resetMapLoadersForTest, type MapLoadErrorReason } from '@/lib/map/map-loaders';
+import { mountTestRoot, type MountedTestRoot } from './google-maps-test-harness';
 
 (globalThis as unknown as Record<string, boolean>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,23 +83,19 @@ function installMockGoogleGlobal() {
 }
 
 describe('MunicipalityMap error classification and gm_authFailure cleanup', () => {
-  let host: HTMLDivElement;
-  let root: Root;
+  let mounted: MountedTestRoot;
 
   beforeEach(() => {
     resetMapLoadersForTest();
     importLibraryMock.mockReset();
     setOptionsMock.mockReset();
     process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY = 'mock-key';
-    host = document.createElement('div');
-    document.body.appendChild(host);
-    root = createRoot(host);
+    mounted = mountTestRoot();
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
-    act(() => root.unmount());
-    host.remove();
+    mounted.cleanup();
     resetMapLoadersForTest();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -122,16 +118,14 @@ describe('MunicipalityMap error classification and gm_authFailure cleanup', () =
     );
     const onLoadError = vi.fn<(reason: MapLoadErrorReason) => void>();
 
-    await act(async () => {
-      root.render(
-        <MunicipalityMap
-          key={0}
-          prefecture="東京都"
-          onMunicipalityClick={vi.fn()}
-          onLoadError={onLoadError}
-        />,
-      );
-    });
+    await mounted.render(
+      <MunicipalityMap
+        key={0}
+        prefecture="東京都"
+        onMunicipalityClick={vi.fn()}
+        onLoadError={onLoadError}
+      />,
+    );
     await act(async () => {
       await Promise.resolve();
     });
@@ -139,16 +133,14 @@ describe('MunicipalityMap error classification and gm_authFailure cleanup', () =
     expect(onLoadError).toHaveBeenCalledExactlyOnceWith('transient');
 
     onLoadError.mockClear();
-    await act(async () => {
-      root.render(
-        <MunicipalityMap
-          key={1}
-          prefecture="東京都"
-          onMunicipalityClick={vi.fn()}
-          onLoadError={onLoadError}
-        />,
-      );
-    });
+    await mounted.render(
+      <MunicipalityMap
+        key={1}
+        prefecture="東京都"
+        onMunicipalityClick={vi.fn()}
+        onLoadError={onLoadError}
+      />,
+    );
     await act(async () => {
       await Promise.resolve();
     });
@@ -165,15 +157,13 @@ describe('MunicipalityMap error classification and gm_authFailure cleanup', () =
     );
     const onLoadError = vi.fn<(reason: MapLoadErrorReason) => void>();
 
-    await act(async () => {
-      root.render(
-        <MunicipalityMap
-          prefecture="東京都"
-          onMunicipalityClick={vi.fn()}
-          onLoadError={onLoadError}
-        />,
-      );
-    });
+    await mounted.render(
+      <MunicipalityMap
+        prefecture="東京都"
+        onMunicipalityClick={vi.fn()}
+        onLoadError={onLoadError}
+      />,
+    );
     await act(async () => {
       await Promise.resolve();
     });
@@ -193,15 +183,13 @@ describe('MunicipalityMap error classification and gm_authFailure cleanup', () =
     win.gm_authFailure = previousHandler;
 
     const onLoadError = vi.fn<(reason: MapLoadErrorReason) => void>();
-    await act(async () => {
-      root.render(
-        <MunicipalityMap
-          prefecture="東京都"
-          onMunicipalityClick={vi.fn()}
-          onLoadError={onLoadError}
-        />,
-      );
-    });
+    await mounted.render(
+      <MunicipalityMap
+        prefecture="東京都"
+        onMunicipalityClick={vi.fn()}
+        onLoadError={onLoadError}
+      />,
+    );
 
     expect(win.gm_authFailure).not.toBe(previousHandler);
     act(() => {
@@ -209,9 +197,7 @@ describe('MunicipalityMap error classification and gm_authFailure cleanup', () =
     });
     expect(onLoadError).toHaveBeenCalledExactlyOnceWith('fatal');
 
-    act(() => {
-      root.unmount();
-    });
+    mounted.cleanup();
     expect(win.gm_authFailure).toBe(previousHandler);
   });
 
@@ -225,20 +211,16 @@ describe('MunicipalityMap error classification and gm_authFailure cleanup', () =
     const win = window as unknown as { gm_authFailure?: () => void };
     delete win.gm_authFailure;
 
-    await act(async () => {
-      root.render(
-        <MunicipalityMap
-          prefecture="東京都"
-          onMunicipalityClick={vi.fn()}
-          onLoadError={vi.fn()}
-        />,
-      );
-    });
+    await mounted.render(
+      <MunicipalityMap
+        prefecture="東京都"
+        onMunicipalityClick={vi.fn()}
+        onLoadError={vi.fn()}
+      />,
+    );
     expect(typeof win.gm_authFailure).toBe('function');
 
-    act(() => {
-      root.unmount();
-    });
+    mounted.cleanup();
     expect(win.gm_authFailure).toBeUndefined();
     expect('gm_authFailure' in win).toBe(false);
   });
