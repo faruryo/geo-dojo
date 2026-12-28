@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 vi.mock('server-only', () => ({}));
-
-const mockRequireUserId = vi.fn<() => Promise<string>>();
-vi.mock('@/lib/auth/current-user', () => ({
-  requireUserId: () => mockRequireUserId(),
-}));
+vi.mock('@/lib/auth/current-user');
 
 const recordedLtValues: unknown[] = [];
 vi.mock('drizzle-orm', async (importOriginal) => {
@@ -94,12 +90,15 @@ import {
   getMunicipalityMaster,
   getRecommendation,
 } from '@/app/(app)/quiz/municipality/actions';
+import { requireUserId } from '@/lib/auth/current-user';
 import {
   checkRateLimit,
   RATE_LIMIT_CONFIG,
   resetRateLimitStore,
 } from '@/lib/quiz/rate-limit';
 import { getJSTStartOfTomorrow } from '@/lib/utils/date-jst';
+
+const mockRequireUserId = vi.mocked(requireUserId);
 
 describe('Server Action pagination clamping & rate limiting', () => {
   let warnSpy: MockInstance<typeof console.warn>;
