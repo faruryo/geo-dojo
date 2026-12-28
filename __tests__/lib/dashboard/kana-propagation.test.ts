@@ -11,6 +11,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
+vi.mock('server-only', () => ({}));
+
 const hasDb = !!process.env.DATABASE_URL;
 const TEST_USER_ID = randomUUID();
 const TEST_CODE = 'ZK001';
@@ -18,6 +20,7 @@ const TEST_KANA = 'かなてすとし';
 
 vi.mock('@/lib/auth/current-user', () => ({
   getCurrentUserId: async () => TEST_USER_ID,
+  requireUserId: async () => TEST_USER_ID,
 }));
 
 vi.mock('@/lib/supabase/server', () => ({

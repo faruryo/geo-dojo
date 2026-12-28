@@ -1,18 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { feature } from 'topojson-client';
-import type { Topology } from 'topojson-specification';
 import { geoBounds, geoCentroid } from 'd3-geo';
-
-const topoPath = path.join(process.cwd(), 'public', 'japan-municipalities.topojson');
-const topology = JSON.parse(fs.readFileSync(topoPath, 'utf-8')) as Topology;
-const objKey = Object.keys(topology.objects)[0];
-
-const geojson = feature(topology, topology.objects[objKey] as Parameters<typeof feature>[1]) as GeoJSON.FeatureCollection;
+import { readSplitMunicipalityFeatures } from './lib/municipality-topojson';
 
 const byPrefecture: Record<string, GeoJSON.Feature[]> = {};
-for (const f of geojson.features) {
-  const pref = (f.properties as Record<string, string>)?.pref_ja;
+for (const f of readSplitMunicipalityFeatures()) {
+  const pref = typeof f.properties?.pref_ja === 'string' ? f.properties.pref_ja : undefined;
   if (!pref) continue;
   (byPrefecture[pref] ||= []).push(f);
 }

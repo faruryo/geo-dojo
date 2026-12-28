@@ -1,13 +1,16 @@
+import 'server-only';
 import { createServerClient as createSSRClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { getServerEnv } from '@/lib/env/server';
 
 // Server Component / Route Handler 用 — Cookie からセッションを読み取る
 export async function createServerClient() {
   const cookieStore = await cookies();
+  const env = getServerEnv();
 
   return createSSRClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    env.NEXT_PUBLIC_SUPABASE_URL,
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
     {
       cookies: {
         getAll() {
