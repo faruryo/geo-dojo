@@ -10,9 +10,22 @@ vi.mock('@/lib/quiz/rate-limit', () => ({
   checkRateLimit: () => true,
 }));
 
-const mockUpsert = vi.fn<(userId: string, input: { municipalityCode: string }) => Promise<'updated' | 'skipped'>>();
+const mockUpsertBatch = vi.fn<
+  (
+    userId: string,
+    inputs: Array<{ municipalityCode: string }>,
+    client: unknown,
+    now?: Date,
+  ) => Promise<string[]>
+>();
 vi.mock('@/lib/quiz/srs/record-service', () => ({
-  upsertSrsRecord: (userId: string, input: { municipalityCode: string }) => mockUpsert(userId, input),
+  upsertSrsRecord: vi.fn(),
+  upsertSrsRecordsBatch: (
+    userId: string,
+    inputs: Array<{ municipalityCode: string }>,
+    client: unknown,
+    now?: Date,
+  ) => mockUpsertBatch(userId, inputs, client, now),
 }));
 
 const masterLookup = { limit: () => Promise.resolve([{ code: '01202' }]) };
@@ -23,7 +36,7 @@ const tx = { insert: () => insertChain };
 vi.mock('@/lib/db', () => ({
   db: {
     select: () => selectChain,
-    transaction: (cb: (client: unknown) => Promise<void>) => cb(tx),
+    transaction: <T>(cb: (client: unknown) => Promise<T>) => cb(tx),
   },
 }));
 
@@ -39,24 +52,27 @@ const input = {
 
 describe('saveMunicipalityQuizResults — 同日ガードのスキップ報告', () => {
   beforeEach(() => {
-    mockUpsert.mockReset();
+    mockUpsertBatch.mockReset();
   });
 
   it('SRS 更新が同日ガードでスキップされたコードを srsSkippedCodes で返す', async () => {
-    mockUpsert.mockResolvedValueOnce('skipped');
+    mockUpsertBatch.mockResolvedValueOnce(['01202']);
     await expect(saveMunicipalityQuizResults([input])).resolves.toEqual({
       quizPersisted: true,
       srsPersisted: true,
       srsSkippedCodes: ['01202'],
     });
+    expect(mockUpsertBatch).toHaveBeenCalledTimes(1);
+    expect(mockUpsertBatch).toHaveBeenCalledWith('user-123', [input], tx, expect.any(Date));
   });
 
   it('SRS を更新したコードは srsSkippedCodes に含めない', async () => {
-    mockUpsert.mockResolvedValueOnce('updated');
+    mockUpsertBatch.mockResolvedValueOnce([]);
     await expect(saveMunicipalityQuizResults([input])).resolves.toEqual({
       quizPersisted: true,
       srsPersisted: true,
       srsSkippedCodes: [],
     });
+    expect(mockUpsertBatch).toHaveBeenCalledTimes(1);
   });
 });
