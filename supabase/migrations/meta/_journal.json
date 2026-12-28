@@ -57,6 +57,13 @@
       "when": 1787596907089,
       "tag": "0006_reconcile_prod_drift",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1787683307089,
+      "tag": "0007_revoke_postgrest_quiz_srs_access",
+      "breakpoints": true
     }
   ]
 }
