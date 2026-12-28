@@ -47,6 +47,104 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
+  # 使い捨て Postgres にオフラインシードを投入し、ダッシュボード DB 統合テスト
+  # 全5ファイルをスキップ0件で実行する。
+  db-test:
+    name: DB test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/testdb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Bootstrap Supabase-compatible roles/functions
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f .github/ci/supabase-shim.sql
+      - name: Apply migrations
+        run: pnpm drizzle-kit migrate
+      - name: Load deterministic offline test seed
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f .github/ci/test-seed.sql
+      - name: Run dashboard DB integration tests (fail if any skipped)
+        run: |
+          pnpm vitest run \
+            __tests__/lib/dashboard/bc-difficulty-progress.test.ts \
+            __tests__/lib/dashboard/kana-propagation.test.ts \
+            __tests__/lib/dashboard/queries-parity.test.ts \
+            __tests__/lib/dashboard/review-item-list-fallback.test.ts \
+            __tests__/lib/dashboard/summary.test.ts \
+            --reporter=default \
+            --reporter=json \
+            --outputFile=/tmp/db-test-results.json
+          node -e "
+            const fs = require('node:fs');
+            const report = JSON.parse(fs.readFileSync('/tmp/db-test-results.json', 'utf8'));
+            if (report.numPendingTests > 0 || report.numTodoTests > 0) {
+              console.error('db-test failed: skipped tests detected', {
+                pending: report.numPendingTests,
+                todo: report.numTodoTests,
+              });
+              process.exit(1);
+            }
+            if (report.numTotalTests === 0 || report.numPassedTests !== report.numTotalTests) {
+              console.error('db-test failed: unexpected test counts', {
+                total: report.numTotalTests,
+                passed: report.numPassedTests,
+                failed: report.numFailedTests,
+              });
+              process.exit(1);
+            }
+            console.log('db-test verified:', report.numPassedTests, 'passed, 0 skipped across', report.testResults.length, 'files.');
+          "
+
+  # 本番用 Next.js バンドルと Serwist Service Worker (app/sw.ts -> public/sw.js) の
+  # ビルドをシークレット不要のプレースホルダー環境変数で検証する。
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_placeholder_key_for_ci_build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: .next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('app/**', 'components/**', 'lib/**', 'next.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-
+            ${{ runner.os }}-nextjs-
+      - run: pnpm install --frozen-lockfile
+      - name: Build production bundle and service worker
+        run: pnpm build
+      - name: Verify service worker bundle was generated
+        run: test -s public/sw.js
+
   # 本番と同じ drizzle-kit migrate を使い捨て Postgres に流し、マイグレーションが
   # 実際に適用できることを検証する（postgres.js 経由なので複数文チャンク等も検出できる）。
   migrate-check:
@@ -77,8 +175,8 @@ jobs:
           node-version-file: '.node-version'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Verify migration journal order and SQL parity
-        run: pnpm tsx scripts/verify-migration-journal.ts
+      - name: Verify migration journal order, SQL parity, and prefix uniqueness
+        run: node scripts/check-migration-journal.mjs
       - name: Bootstrap Supabase-compatible roles/functions
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f .github/ci/supabase-shim.sql
       - name: Apply migrations (same path as production)
@@ -106,5 +204,5 @@ jobs:
           node-version-file: '.node-version'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Audit production dependencies
-        run: pnpm audit --prod --audit-level=high
+      - name: Enforce production dependency audit ratchet
+        run: pnpm audit:ratchet

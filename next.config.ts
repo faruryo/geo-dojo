@@ -1,11 +1,27 @@
 import type { NextConfig } from 'next';
 import withSerwist from '@serwist/next';
+import { buildSecurityHeaders } from './lib/security/headers';
 
-const nextConfig: NextConfig = {};
+const isDev = process.env.NODE_ENV === 'development';
+
+const nextConfig: NextConfig = {
+  poweredByHeader: false,
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: buildSecurityHeaders({
+          supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+          isDev,
+        }),
+      },
+    ];
+  },
+};
 
 // withSerwist adds webpack config that breaks Turbopack (`next dev --turbopack`).
 // Skip it entirely in development — SWs are not needed there anyway.
-export default process.env.NODE_ENV === 'development'
+export default isDev
   ? nextConfig
   : withSerwist({
       swSrc: 'app/sw.ts',

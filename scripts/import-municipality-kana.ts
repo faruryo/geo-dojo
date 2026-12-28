@@ -1,7 +1,7 @@
 // scripts/data/municipality-kana-seed.json を読み込み、municipality_master.kana を
 // code 単位で UPDATE する独立スクリプト。
-// 既存の sync-municipality-master.ts（政令市名をward名で上書きする既知の副作用がある）
-// は変更・実行しない（[[project_sync_ward_name_trap]]）。
+// sync-municipality-master.ts は既定で親市名を保持する（--overwrite-seed-names 指定時のみ
+// municipalities.json の名称を上書きする）が、kana 投入は引き続き独立スクリプトとして管理する。
 // Run: pnpm tsx scripts/import-municipality-kana.ts
 import { config } from 'dotenv';
 config({ path: '.env.local' });
@@ -9,8 +9,10 @@ config({ path: '.env.local' });
 import * as fs from 'fs';
 import * as path from 'path';
 import postgres from 'postgres';
+import { chunkArray } from './lib/bootstrap-guards';
 
 const SEED_PATH = path.join(__dirname, 'data', 'municipality-kana-seed.json');
+const BATCH_SIZE = 200;
 
 function parseKanaSeed(json: string): Record<string, string> {
   const value: unknown = JSON.parse(json);
@@ -35,14 +37,22 @@ async function main() {
   const sql = postgres(url, { prepare: false });
 
   try {
-    console.log('[import] updating rows...');
-    const results = await Promise.all(
-      entries.map(([code, kana]) => sql`
-        UPDATE municipality_master SET kana = ${kana} WHERE code = ${code}
-      `)
-    );
-    const updated = results.reduce((acc, r) => acc + r.count, 0);
-    console.log(`[import] updated ${updated} / ${entries.length} rows`);
+    console.log('[import] updating rows in batched transaction...');
+    const batches = chunkArray(entries, BATCH_SIZE);
+    const updated = await sql.begin(async (tx) => {
+      let total = 0;
+      for (const batch of batches) {
+        const codes = batch.map(([code]) => code);
+        const kanas = batch.map(([, kana]) => kana);
+        const result = await tx.unsafe(
+          'UPDATE municipality_master AS m SET kana = v.kana FROM unnest($1::text[], $2::text[]) AS v(code, kana) WHERE m.code = v.code',
+          [codes, kanas],
+        );
+        total += result.count;
+      }
+      return total;
+    });
+    console.log(`[import] updated ${updated} / ${entries.length} rows (${batches.length} batches)`);
 
     const [{ count: nullCount }] = await sql<{ count: string }[]>`
       SELECT COUNT(*) FROM municipality_master WHERE kana IS NULL

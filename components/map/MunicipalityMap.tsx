@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { feature } from 'topojson-client';
-import type { GeometryCollection } from 'topojson-specification';
+import type { GeometryCollection, Topology } from 'topojson-specification';
 import {
   classifyMapLoadError,
   loadGoogleMapsLibrary,
   type MapLoadErrorReason,
 } from '@/lib/map/map-loaders';
 import { mergeMunicipalityFeaturesByCode } from '@/lib/map/merge-municipality-features';
+import { isUnassignedMunicipality } from '@/lib/map/municipality-filter';
 import { loadMunicipalityTopology } from '@/lib/map/municipality-topology';
 import { prefectureCenter } from '@/lib/quiz/prefecture-center';
 
@@ -46,6 +47,19 @@ function createMapInstance(
     gestureHandling: 'greedy',
     clickableIcons: false,
   });
+}
+
+function isRenderablePrefectureFeature(f: GeoJSON.Feature, prefecture: string): boolean {
+  const props = f.properties as Record<string, string> | null;
+  if (props?.pref_ja !== prefecture) return false;
+  return !isUnassignedMunicipality(props.code, props.nam_ja);
+}
+
+function extractRenderableFeatures(topology: Topology, prefecture: string): GeoJSON.Feature[] {
+  const geomCollection = Object.values(topology.objects)[0] as GeometryCollection;
+  const fc = feature(topology, geomCollection) as GeoJSON.FeatureCollection;
+  const prefFeatures = fc.features.filter((f) => isRenderablePrefectureFeature(f, prefecture));
+  return mergeMunicipalityFeaturesByCode(prefFeatures);
 }
 
 interface MunicipalityMapProps {
@@ -118,10 +132,7 @@ export function MunicipalityMap({
         const data = dataLayerRef.current!;
         data.forEach((f) => data.remove(f));
 
-        const geomCollection = Object.values(topology.objects)[0] as GeometryCollection;
-        const fc = feature(topology, geomCollection) as GeoJSON.FeatureCollection;
-
-        const mergedFeatures = mergeMunicipalityFeaturesByCode(fc.features);
+        const mergedFeatures = extractRenderableFeatures(topology, prefecture);
         data.addGeoJson({ type: 'FeatureCollection', features: mergedFeatures }, { idPropertyName: 'code' });
 
         // Fit map to features so different-sized prefectures all frame nicely.
