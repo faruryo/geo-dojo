@@ -16,6 +16,8 @@
     "lint": "eslint .",
     "lint:ratchet": "node scripts/check-lint-ratchet.mjs",
     "lint:ratchet:update": "node scripts/check-lint-ratchet.mjs --write",
+    "audit:ratchet": "node scripts/check-audit-ratchet.mjs",
+    "audit:ratchet:update": "node scripts/check-audit-ratchet.mjs --write",
     "audit:duplicates": "jscpd . --config .jscpd.json --no-tips",
     "audit:dead-code": "knip --config knip.json --reporter json --no-exit-code",
     "type-check": "tsc --noEmit",
