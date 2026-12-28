@@ -1,8 +1,10 @@
 'use client';
 
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 import { locationLabel } from '@/lib/quiz/location-labels';
 import { representativeDifficulty, type Municipality } from '@/lib/quiz/municipality-data';
 import { resolveFeedbackItems } from '@/lib/quiz/municipality-population';
+import { MapErrorPanel } from '@/components/map/map-error-panel';
 import type {
   FeedbackState,
   ModeAQuestion,
@@ -39,7 +41,8 @@ type QuizSessionValue = {
   readonly qIdx: number;
   readonly currentQuestion: Question | null;
   readonly feedback: FeedbackState;
-  readonly modeDFailed: boolean;
+  readonly modeDMapError: MapLoadErrorReason | null;
+  readonly retryNonce: number;
   readonly selectedPrefectures: ReadonlySet<string>;
   readonly selectedChoice: string | null;
   readonly correctCodes: readonly string[];
@@ -53,21 +56,18 @@ type QuizSessionValue = {
   readonly handleModeASubmit: () => void;
   readonly handleChoice: (choice: string, mode: 'B' | 'C') => void;
   readonly handleDTap: (code: string, name: string) => void;
-  readonly handleModeDFallback: () => void;
+  readonly handleModeDMapError: (reason: MapLoadErrorReason) => void;
+  readonly handleModeDMapRetry: () => void;
   readonly intro: QuestionIntroState;
 };
 
-/** 単問モードの識別子。フォールバック後の実効モードもこの型で扱う。 */
+/** 単問モードの識別子。 */
 type SingleMode = 'B' | 'C' | 'D';
 
 interface ImmersiveQuizViewProps {
   readonly questions: readonly Question[];
   readonly session: QuizSessionValue;
   readonly onAbort: () => void;
-}
-
-function effectiveModeOf(question: SingleQuestion, modeDFailed: boolean): SingleMode {
-  return question.mode === 'D' && modeDFailed ? 'C' : question.mode;
 }
 
 function submitLabel(remaining: number, canSubmit: boolean, feedback: FeedbackState): string {
@@ -80,21 +80,18 @@ function modeAContent(question: ModeAQuestion): BottomHudContent {
   return { kind: 'prompt', title: question.name };
 }
 
-function singleTitle(question: SingleQuestion, effectiveMode: SingleMode): string {
+function singleTitle(question: SingleQuestion): string {
   const { municipality, mode } = question;
   if (mode === 'B') return municipality.name;
-  if (effectiveMode === 'D') return locationLabel(municipality.code, municipality.name);
+  if (mode === 'D') return locationLabel(municipality.code, municipality.name);
   return municipality.prefecture;
 }
 
-function singleContent(
-  question: SingleQuestion,
-  effectiveMode: SingleMode,
-): BottomHudContent {
+function singleContent(question: SingleQuestion): BottomHudContent {
   return {
     kind: 'prompt',
-    title: singleTitle(question, effectiveMode),
-    subTitle: effectiveMode === 'D' ? `（${question.municipality.prefecture}）` : undefined,
+    title: singleTitle(question),
+    subTitle: question.mode === 'D' ? `（${question.municipality.prefecture}）` : undefined,
   };
 }
 
@@ -127,16 +124,6 @@ function IntroOverlay({
 
 function Stage({ children }: Readonly<{ children: React.ReactNode }>) {
   return <div className="relative min-h-0 flex-1">{children}</div>;
-}
-
-function FallbackNotice() {
-  return (
-    <div className="flex h-full w-full items-center justify-center px-6">
-      <p className="text-center text-xs text-[#fafafa]/70">
-        地図データの読み込みに失敗しました（4択で代替表示）
-      </p>
-    </div>
-  );
 }
 
 function ModeAStageArea({
@@ -238,19 +225,45 @@ function SingleStage({
   question,
   session,
   isMap,
-}: Readonly<{ question: SingleQuestion; session: QuizSessionValue; isMap: boolean }>) {
-  const { qIdx, feedback, modeDFailed, correctCodes, wrongCodes, handleDTap, handleModeDFallback } =
-    session;
-  if (!isMap) return modeDFailed ? <FallbackNotice /> : null;
+  onAbort,
+}: Readonly<{
+  question: SingleQuestion;
+  session: QuizSessionValue;
+  isMap: boolean;
+  onAbort: () => void;
+}>) {
+  const {
+    qIdx,
+    feedback,
+    modeDMapError,
+    retryNonce,
+    correctCodes,
+    wrongCodes,
+    handleDTap,
+    handleModeDMapError,
+    handleModeDMapRetry,
+  } = session;
+  if (!isMap) return null;
+  if (modeDMapError !== null) {
+    return (
+      <MapErrorPanel
+        reason={modeDMapError}
+        onRetry={modeDMapError === 'transient' ? handleModeDMapRetry : undefined}
+        onReturnToSetup={onAbort}
+        modeCHref={modeDMapError === 'fatal' ? '/quiz/municipality/c' : undefined}
+      />
+    );
+  }
   return (
     <MunicipalityMapView
+      key={retryNonce}
       prefecture={question.municipality.prefecture}
       qIdx={qIdx}
       correctCodes={correctCodes}
       wrongCodes={wrongCodes}
       feedback={feedback}
       onMunicipalityClick={handleDTap}
-      onLoadError={handleModeDFallback}
+      onLoadError={handleModeDMapError}
     />
   );
 }
@@ -259,16 +272,20 @@ function SingleStageArea({
   question,
   session,
   isMap,
+  onAbort,
 }: Readonly<{
   question: SingleQuestion;
   session: QuizSessionValue;
   isMap: boolean;
+  onAbort: () => void;
 }>) {
-  const { feedback, timeLeft, streak, designatedCityMap, handleSkip } = session;
+  const { feedback, modeDMapError, timeLeft, streak, designatedCityMap, handleSkip } = session;
   return (
     <Stage>
-      <SingleStage question={question} session={session} isMap={isMap} />
-      {isMap && <MapCountdownPulse secondsLeft={timeLeft} feedback={feedback} />}
+      <SingleStage question={question} session={session} isMap={isMap} onAbort={onAbort} />
+      {isMap && modeDMapError === null && (
+        <MapCountdownPulse secondsLeft={timeLeft} feedback={feedback} />
+      )}
       {feedback === 'correct' && streak === 5 && <ConfettiOverlay streak={streak} />}
       {feedback !== 'idle' && (
         <FloatingFeedbackCard
@@ -298,12 +315,16 @@ function SingleStageAndHud({
   questionCount: number;
   onAbort: () => void;
 }>) {
-  const { qIdx, feedback, modeDFailed, timeLeft, selectedChoice, handleChoice, intro } = session;
-  const effectiveMode = effectiveModeOf(question, modeDFailed);
-  const content = singleContent(question, effectiveMode);
-  const isMap = effectiveMode === 'D';
+  const { qIdx, feedback, modeDMapError, timeLeft, selectedChoice, handleChoice, intro } = session;
+  const content = singleContent(question);
+  const isMap = question.mode === 'D';
   const timer: HudTimer | undefined = isMap
-    ? { kind: 'countdown', secondsLeft: timeLeft, totalSeconds: TIME_LIMIT_SEC }
+    ? {
+        kind: 'countdown',
+        secondsLeft: timeLeft,
+        totalSeconds: TIME_LIMIT_SEC,
+        paused: modeDMapError !== null,
+      }
     : undefined;
 
   return (
@@ -318,6 +339,7 @@ function SingleStageAndHud({
         question={question}
         session={session}
         isMap={isMap}
+        onAbort={onAbort}
       />
       <IntroOverlay intro={intro} content={content} />
       <BottomHud

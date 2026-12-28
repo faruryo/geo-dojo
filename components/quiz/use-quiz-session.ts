@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useMemo } from 'react';
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 import type { Municipality } from '@/lib/quiz/municipality-data';
 import { buildDesignatedCityPopulationMap } from '@/lib/quiz/municipality-population';
 import { useQuizState, type FeedbackState, type QuizCompleteHandler } from './use-quiz-state';
@@ -33,6 +34,25 @@ export interface UseQuizSessionProps {
   readonly onComplete: QuizCompleteHandler;
 }
 
+function useModeDErrorHandlers(
+  setModeDMapError: React.Dispatch<React.SetStateAction<MapLoadErrorReason | null>>,
+  setRetryNonce: React.Dispatch<React.SetStateAction<number>>,
+) {
+  const handleModeDMapError = useCallback(
+    (reason: MapLoadErrorReason) => {
+      setModeDMapError((prev) => (prev === 'fatal' ? 'fatal' : reason));
+    },
+    [setModeDMapError],
+  );
+
+  const handleModeDMapRetry = useCallback(() => {
+    setModeDMapError(null);
+    setRetryNonce((n) => n + 1);
+  }, [setModeDMapError, setRetryNonce]);
+
+  return { handleModeDMapError, handleModeDMapRetry };
+}
+
 export function useQuizSession({
   questions,
   allMunicipalities,
@@ -47,7 +67,7 @@ export function useQuizSession({
   );
 
   const actions = useQuizActions({ currentQuestion, allMunicipalities, state });
-  const { setSelectedPrefectures, setModeDFailed, feedback } = state;
+  const { setSelectedPrefectures, setModeDMapError, setRetryNonce, feedback } = state;
   const { handleTimeout, isTapGuarded } = actions;
   const streak = state.currentStreak;
 
@@ -66,7 +86,11 @@ export function useQuizSession({
     setSelectedPrefectures(new Set());
   }, [feedback, isTapGuarded, setSelectedPrefectures]);
 
-  const handleModeDFallback = useCallback(() => setModeDFailed(true), [setModeDFailed]);
+  const { handleModeDMapError, handleModeDMapRetry } = useModeDErrorHandlers(
+    setModeDMapError,
+    setRetryNonce,
+  );
+
   const handleTimeoutCallback = useCallback(() => { void handleTimeout(); }, [handleTimeout]);
 
   const reducedMotion = usePrefersReducedMotion();
@@ -75,7 +99,7 @@ export function useQuizSession({
   const { timeLeft } = useQuizTimer({
     currentQuestion,
     feedback: state.feedback,
-    modeDFailed: state.modeDFailed,
+    modeDMapError: state.modeDMapError,
     qIdx: state.qIdx,
     onTimeout: handleTimeoutCallback,
     // 導入表示が終わるまで持ち時間を減らさない。解答時間の起点は state 側にあり、
@@ -93,6 +117,7 @@ export function useQuizSession({
     designatedCityMap,
     handlePrefectureTap,
     handleClearPrefectures,
-    handleModeDFallback,
+    handleModeDMapError,
+    handleModeDMapRetry,
   };
 }
