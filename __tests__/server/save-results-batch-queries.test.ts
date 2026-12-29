@@ -1,14 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('server-only', () => ({}));
-
-vi.mock('@/lib/auth/current-user', () => ({
-  requireUserId: () => Promise.resolve('user-123'),
-}));
-
-vi.mock('@/lib/quiz/rate-limit', () => ({
-  checkRateLimit: () => true,
-}));
+import { TEST_USER_ID } from './save-results-test-mocks';
 
 import type { SrsRecord } from '@/lib/db/schema';
 
@@ -108,7 +99,7 @@ function makeExistingSrs(
 ): SrsRecord {
   return {
     id: `srs-${input.municipalityCode}`,
-    userId: 'user-123',
+    userId: TEST_USER_ID,
     municipalityCode: input.municipalityCode,
     municipalityName: input.municipalityName,
     prefecture: input.prefecture,

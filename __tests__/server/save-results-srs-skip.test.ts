@@ -1,14 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('server-only', () => ({}));
-
-vi.mock('@/lib/auth/current-user', () => ({
-  requireUserId: () => Promise.resolve('user-123'),
-}));
-
-vi.mock('@/lib/quiz/rate-limit', () => ({
-  checkRateLimit: () => true,
-}));
+import { TEST_USER_ID } from './save-results-test-mocks';
 
 const mockUpsertBatch = vi.fn<
   (
@@ -63,7 +54,7 @@ describe('saveMunicipalityQuizResults — 同日ガードのスキップ報告',
       srsSkippedCodes: ['01202'],
     });
     expect(mockUpsertBatch).toHaveBeenCalledTimes(1);
-    expect(mockUpsertBatch).toHaveBeenCalledWith('user-123', [input], tx, expect.any(Date));
+    expect(mockUpsertBatch).toHaveBeenCalledWith(TEST_USER_ID, [input], tx, expect.any(Date));
   });
 
   it('SRS を更新したコードは srsSkippedCodes に含めない', async () => {
