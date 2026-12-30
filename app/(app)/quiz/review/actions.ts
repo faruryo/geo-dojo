@@ -24,6 +24,26 @@ export type DueReviewItem = {
   kana?: string;
 };
 
+function toDueReviewItem(row: {
+  municipalityCode: string;
+  municipalityName: string;
+  prefecture: string;
+  mode: string;
+  interval: number;
+  dueDate: Date | string;
+  kana: string | null;
+}): DueReviewItem {
+  return {
+    municipalityCode: row.municipalityCode,
+    municipalityName: row.municipalityName,
+    prefecture: row.prefecture,
+    mode: row.mode as DueReviewItem['mode'],
+    interval: row.interval,
+    dueDate: row.dueDate instanceof Date ? row.dueDate.toISOString() : String(row.dueDate),
+    kana: row.kana ?? undefined,
+  };
+}
+
 export async function getDueReviewItems(opts?: { limit?: number }): Promise<DueReviewItem[]> {
   const limit = opts?.limit ?? 20;
   const userId = await requireUserId();
@@ -50,15 +70,7 @@ export async function getDueReviewItems(opts?: { limit?: number }): Promise<DueR
     .orderBy(sql`random()`)
     .limit(limit);
 
-  return rows.map((r) => ({
-    municipalityCode: r.municipalityCode,
-    municipalityName: r.municipalityName,
-    prefecture: r.prefecture,
-    mode: r.mode as 'A' | 'B' | 'C' | 'D',
-    interval: r.interval,
-    dueDate: r.dueDate instanceof Date ? r.dueDate.toISOString() : String(r.dueDate),
-    kana: r.kana ?? undefined,
-  }));
+  return rows.map(toDueReviewItem);
 }
 
 function toIso(value: Date | string): string {
@@ -195,6 +207,23 @@ function queryModeASiblingSnapshots(userId: string, modeANames: string[]): Promi
     .where(inArray(municipalityMaster.name, modeANames));
 }
 
+function buildSnapshotEntries(
+  keys: readonly SrsSnapshotKey[],
+  recordById: ReadonlyMap<string, SrsSnapshotRecord>,
+  wrongRows: readonly { municipalityCode: string; mode: string }[],
+): SrsSnapshotEntry[] {
+  const wrongIds = new Set(
+    wrongRows.map((r) =>
+      srsKeyId({ municipalityCode: r.municipalityCode, mode: r.mode as SrsSnapshotKey['mode'] }),
+    ),
+  );
+
+  return keys.map((key) => {
+    const id = srsKeyId(key);
+    return { ...key, record: recordById.get(id) ?? null, everWrong: wrongIds.has(id) };
+  });
+}
+
 function buildPreSnapshot(
   dueRows: readonly DueBatchRow[],
   siblingRows: readonly ModeASiblingRow[],
@@ -242,16 +271,7 @@ function buildPreSnapshot(
     }
   }
 
-  const wrongIds = new Set(
-    wrongRows.map((r) =>
-      srsKeyId({ municipalityCode: r.municipalityCode, mode: r.mode as SrsSnapshotKey['mode'] }),
-    ),
-  );
-
-  return keys.map((key) => {
-    const id = srsKeyId(key);
-    return { ...key, record: recordById.get(id) ?? null, everWrong: wrongIds.has(id) };
-  });
+  return buildSnapshotEntries(keys, recordById, wrongRows);
 }
 
 /**
@@ -286,15 +306,7 @@ export async function getDueReviewBatch(opts?: { limit?: number }): Promise<DueR
     ];
     const wrongRows = await queryWrongAnswerKeys(userId, allCodes);
 
-    const items: DueReviewItem[] = dueRows.map((r) => ({
-      municipalityCode: r.municipalityCode,
-      municipalityName: r.municipalityName,
-      prefecture: r.prefecture,
-      mode: r.mode as 'A' | 'B' | 'C' | 'D',
-      interval: r.interval,
-      dueDate: r.dueDate instanceof Date ? r.dueDate.toISOString() : String(r.dueDate),
-      kana: r.kana ?? undefined,
-    }));
+    const items = dueRows.map(toDueReviewItem);
 
     const preSnapshot = buildPreSnapshot(dueRows, siblingRows, wrongRows);
     return { items, preSnapshot };
@@ -321,26 +333,11 @@ export async function getSrsSnapshot(input: SrsSnapshotKey[]): Promise<SrsSnapsh
     const recordById = new Map<string, SrsSnapshotRecord>(
       records.map((r) => [
         srsKeyId({ municipalityCode: r.municipalityCode, mode: r.mode as SrsSnapshotKey['mode'] }),
-        {
-          easeFactor: r.easeFactor,
-          repetition: r.repetition,
-          interval: r.interval,
-          status: r.status as SrsStatus,
-          dueDate: toIso(r.dueDate),
-          lastReviewedAt: r.lastReviewedAt ? toIso(r.lastReviewedAt) : null,
-        },
+        toSnapshotRecord(r),
       ]),
     );
-    const wrongIds = new Set(
-      wrongRows.map((r) =>
-        srsKeyId({ municipalityCode: r.municipalityCode, mode: r.mode as SrsSnapshotKey['mode'] }),
-      ),
-    );
 
-    return keys.map((key) => {
-      const id = srsKeyId(key);
-      return { ...key, record: recordById.get(id) ?? null, everWrong: wrongIds.has(id) };
-    });
+    return buildSnapshotEntries(keys, recordById, wrongRows);
   } catch (e) {
     console.error('[getSrsSnapshot] failed', {
       count: Array.isArray(input) ? input.length : undefined,

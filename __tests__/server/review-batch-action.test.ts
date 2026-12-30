@@ -1,23 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-
-vi.mock('server-only', () => ({}));
-
-const mockRequireUserId = vi.fn<() => Promise<string>>();
-vi.mock('@/lib/auth/current-user', () => ({
-  requireUserId: () => mockRequireUserId(),
-}));
-
-type Condition =
-  | { op: 'eq'; col: unknown; val: unknown }
-  | { op: 'in'; col: unknown; vals: unknown[] }
-  | { op: 'and'; parts: Condition[] };
-
-vi.mock('drizzle-orm', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('drizzle-orm')>()),
-  eq: (col: unknown, val: unknown): Condition => ({ op: 'eq', col, val }),
-  inArray: (col: unknown, vals: unknown[]): Condition => ({ op: 'in', col, vals }),
-  and: (...parts: Condition[]): Condition => ({ op: 'and', parts }),
-}));
+import { mockRequireUserId, partsOf, type Condition } from './review-action-mocks';
 
 const mockDueLimit = vi.fn<(limit: number) => Promise<unknown[]>>();
 const mockSiblingWhere = vi.fn<(cond: Condition) => Promise<unknown[]>>();
@@ -66,10 +48,6 @@ import { getDueReviewBatch } from '@/app/(app)/quiz/review/actions';
 import { buildReviewQuestions } from '@/lib/quiz/review-questions';
 import { buildReviewOutcome } from '@/lib/quiz/srs/outcome';
 import type { Municipality } from '@/lib/quiz/municipality-data';
-
-function partsOf(cond: Condition | undefined): Condition[] {
-  return cond?.op === 'and' ? cond.parts : [];
-}
 
 let errorSpy: MockInstance<typeof console.error>;
 beforeEach(() => {
