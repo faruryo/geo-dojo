@@ -40,20 +40,20 @@ export const db: DbInstance = new Proxy({} as DbInstance, {
   has(_, prop) {
     return Reflect.has(getDb(), prop);
   },
-  getOwnPropertyDescriptor(_, prop) {
-    const desc = Reflect.getOwnPropertyDescriptor(getDb(), prop);
-    return desc ? { ...desc, configurable: true } : undefined;
-  },
   getPrototypeOf() {
     return Reflect.getPrototypeOf(getDb());
+  },
+  ownKeys() {
+    return Reflect.ownKeys(getDb());
+  },
+  getOwnPropertyDescriptor(_, prop) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(getDb(), prop);
+    return descriptor ? { ...descriptor, configurable: true } : undefined;
   },
   defineProperty(_, prop, descriptor) {
     return Reflect.defineProperty(getDb(), prop, descriptor);
   },
   deleteProperty(_, prop) {
     return Reflect.deleteProperty(getDb(), prop);
-  },
-  ownKeys() {
-    return Reflect.ownKeys(getDb());
   },
 });

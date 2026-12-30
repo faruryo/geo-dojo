@@ -21,7 +21,8 @@ const serwist = new Serwist({
       matcher: ({ url }: { url: URL }) =>
         url.pathname.endsWith('japan.topojson') ||
         (url.pathname.startsWith('/maps/municipalities/') &&
-          url.pathname.endsWith('.topojson')),
+          url.pathname.endsWith('.topojson')) ||
+        url.pathname.endsWith('municipalities.json'),
       handler: new CacheFirst({
         cacheName: 'map-data',
         plugins: [
@@ -31,6 +32,16 @@ const serwist = new Serwist({
     },
     ...defaultCache,
   ],
+  fallbacks: {
+    entries: [
+      {
+        url: '/offline',
+        matcher({ request }) {
+          return request.destination === 'document';
+        },
+      },
+    ],
+  },
 });
 
 serwist.addEventListeners();

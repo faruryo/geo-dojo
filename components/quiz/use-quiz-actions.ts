@@ -105,7 +105,14 @@ export function useMapAction(
   const handleDTap = useCallback(
     async (code: string) => {
       if (Date.now() < guardUntilRef.current) return;
-      if (state.feedback !== 'idle' || !currentQuestion || currentQuestion.kind !== 'BCD') return;
+      if (
+        state.feedback !== 'idle' ||
+        state.modeDMapError !== null ||
+        !currentQuestion ||
+        currentQuestion.kind !== 'BCD'
+      ) {
+        return;
+      }
       const elapsedMs = Math.max(0, Date.now() - state.startTimeRef.current);
       const { municipality } = currentQuestion;
       const correct = isModeDTapCorrect(code, municipality.code);
@@ -125,7 +132,7 @@ export function useMapAction(
 
   const handleTimeout = useCallback(async () => {
     if (state.feedback !== 'idle' || !currentQuestion) return;
-    if (currentQuestion.kind === 'BCD' && currentQuestion.mode === 'D' && !state.modeDFailed) {
+    if (currentQuestion.kind === 'BCD' && currentQuestion.mode === 'D' && state.modeDMapError === null) {
       const { municipality } = currentQuestion;
       state.setCorrectCodes([municipality.code]);
       state.setCurrentStreak(0);

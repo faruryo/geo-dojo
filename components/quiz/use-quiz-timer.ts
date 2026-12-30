@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 import { playSe, stopCountdownSe } from '@/lib/quiz/sound-effects';
 import type { FeedbackState, Question } from './use-quiz-session';
 
@@ -18,7 +19,7 @@ export type TimerSeEvent = 'halfway' | 'warning' | 'tick';
 interface UseQuizTimerProps {
   readonly currentQuestion: Question | null;
   readonly feedback: FeedbackState;
-  readonly modeDFailed: boolean;
+  readonly modeDMapError: MapLoadErrorReason | null;
   readonly qIdx: number;
   readonly onTimeout: () => void;
   /**
@@ -62,7 +63,7 @@ function notifyCountdownSe(
 export function useQuizTimer({
   currentQuestion,
   feedback,
-  modeDFailed,
+  modeDMapError,
   qIdx,
   onTimeout,
   armed,
@@ -86,7 +87,8 @@ export function useQuizTimer({
 
   useEffect(() => {
     if (feedback !== 'idle' || !currentQuestion || !armed) return;
-    const isTimed = currentQuestion.kind === 'BCD' && currentQuestion.mode === 'D' && !modeDFailed;
+    const isTimed =
+      currentQuestion.kind === 'BCD' && currentQuestion.mode === 'D' && modeDMapError === null;
     if (!isTimed) return;
 
     setTimeLeft(TIME_LIMIT_SEC);
@@ -111,7 +113,7 @@ export function useQuizTimer({
         stopCountdownSe();
       }
     };
-  }, [feedback, qIdx, currentQuestion, modeDFailed, armed]);
+  }, [feedback, qIdx, currentQuestion, modeDMapError, armed]);
 
   return { timeLeft };
 }

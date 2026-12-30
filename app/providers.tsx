@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { queryKeys } from '@/lib/query-keys';
+import { OfflineBanner } from '@/components/ui/offline-banner';
 
 function AuthCacheReset({ children }: Readonly<{ children: React.ReactNode }>) {
   const queryClient = useQueryClient();
@@ -35,6 +36,7 @@ export function Providers({ children }: Readonly<{ children: React.ReactNode }>)
 
   return (
     <QueryClientProvider client={queryClient}>
+      <OfflineBanner />
       <AuthCacheReset>{children}</AuthCacheReset>
     </QueryClientProvider>
   );
