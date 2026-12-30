@@ -46,8 +46,8 @@ import {
 import {
   type Difficulty,
   type GameMode,
-  type Municipality,
   DIFFICULTIES,
+  toMunicipalities,
   DIFFICULTY_LABEL,
   SESSION_COUNTS,
   filterByDifficulty,
@@ -158,19 +158,7 @@ export default function MunicipalityQuizPage() {
 
   const { data: masterData, isLoading: masterLoading } = useMunicipalityMaster();
 
-  const allMunicipalities: Municipality[] = useMemo(
-    () =>
-      (masterData ?? []).map((m) => ({
-        code: m.code,
-        name: m.name,
-        prefecture: m.prefecture,
-        region: m.region,
-        difficulty: m.difficulty as Difficulty,
-        kana: m.kana ?? undefined,
-        population: m.population ?? undefined,
-      })),
-    [masterData],
-  );
+  const allMunicipalities = useMemo(() => toMunicipalities(masterData), [masterData]);
 
   const identityCodeMap = useMemo(
     () => buildIdentityCodeMap(allMunicipalities),

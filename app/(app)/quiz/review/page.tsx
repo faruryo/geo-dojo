@@ -17,7 +17,7 @@ import { getDueReviewBatch, getSrsSnapshot, type DueReviewBatch } from './action
 import { buildReviewQuestions } from '@/lib/quiz/review-questions';
 import { QuizRunner } from '@/components/quiz/quiz-runner';
 import type { Question } from '@/components/quiz/quiz-runner';
-import { type Difficulty, type Municipality } from '@/lib/quiz/municipality-data';
+import { toMunicipalities } from '@/lib/quiz/municipality-data';
 import type { QuestionSaveMeta, QuizResultEntry } from '@/lib/quiz/quiz-session-core';
 import { createReviewOutcomeFlow, type OutcomeState } from '@/lib/quiz/srs/review-outcome-flow';
 import { graduatedQuestionNames } from '@/lib/quiz/srs/outcome';
@@ -41,19 +41,7 @@ export default function ReviewPage() {
     enabled: phase === 'result',
   });
 
-  const allMunicipalities: Municipality[] = useMemo(
-    () =>
-      (masterData ?? []).map((m) => ({
-        code: m.code,
-        name: m.name,
-        prefecture: m.prefecture,
-        region: m.region,
-        difficulty: m.difficulty as Difficulty,
-        kana: m.kana ?? undefined,
-        population: m.population ?? undefined,
-      })),
-    [masterData],
-  );
+  const allMunicipalities = useMemo(() => toMunicipalities(masterData), [masterData]);
 
   useEffect(() => {
     if (phase !== 'loading') return;

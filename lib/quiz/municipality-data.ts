@@ -8,6 +8,30 @@ export interface Municipality {
   population?: number;
 }
 
+export interface MunicipalityMasterRow {
+  code: string;
+  name: string;
+  prefecture: string;
+  region: string;
+  difficulty: string;
+  kana?: string | null;
+  population?: number | null;
+}
+
+export function toMunicipalities(
+  rows: readonly MunicipalityMasterRow[] | undefined,
+): Municipality[] {
+  return (rows ?? []).map((m) => ({
+    code: m.code,
+    name: m.name,
+    prefecture: m.prefecture,
+    region: m.region,
+    difficulty: m.difficulty as Difficulty,
+    kana: m.kana ?? undefined,
+    population: m.population ?? undefined,
+  }));
+}
+
 
 export type GameMode = 'A' | 'B' | 'C' | 'D';
 
