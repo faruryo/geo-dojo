@@ -22,6 +22,11 @@ import {
   getFilterCondSql,
   clearMasterPoolSizeCache,
 } from './sql-helpers';
+import {
+  type ModeASummaryAggregate,
+  getOrFetchModeASummaryAggregate,
+  hasActiveModeASummaryCache,
+} from './mode-a-request-cache';
 
 export interface ModeCompletionData {
   clearedCount: number;
@@ -112,23 +117,174 @@ async function fetchConsolidatedSummaryRow(
   };
 }
 
-async function fetchModeAHistoryRows(userId: string, asOf?: Date): Promise<ModeAHistoryRow[]> {
-  const modeAWhere = [
-    eq(municipalityQuizResults.userId, userId),
-    eq(municipalityQuizResults.mode, 'A'),
-  ];
-  if (asOf) {
-    modeAWhere.push(lt(municipalityQuizResults.answeredAt, asOf));
+interface ModeASummaryCteRow extends Record<string, unknown> {
+  total_a: number;
+  correct_a: number;
+  prev_total_a: number;
+  prev_correct_a: number;
+  mode_a_cleared_count: number;
+  prev_mode_a_cleared_count: number;
+  cleared_easy: number;
+  cleared_medium: number;
+  cleared_hard: number;
+  cleared_expert: number;
+}
+
+function buildModeAGroupedCteSql(
+  userId: string,
+  extraWhere: ReturnType<typeof sql> = sql``,
+) {
+  return sql`
+    mode_a_ordered AS (
+      SELECT
+        id,
+        municipality_name,
+        answered_at,
+        is_correct,
+        LAG(answered_at) OVER (
+          PARTITION BY municipality_name
+          ORDER BY answered_at, id
+        ) AS prev_answered_at
+      FROM municipality_quiz_results
+      WHERE user_id = ${userId}
+        AND mode = 'A'
+        ${extraWhere}
+    ),
+    mode_a_grouped AS (
+      SELECT
+        municipality_name,
+        answered_at,
+        is_correct,
+        SUM(
+          CASE
+            WHEN prev_answered_at IS NULL
+              OR (answered_at - prev_answered_at) > INTERVAL '2000 milliseconds'
+            THEN 1
+            ELSE 0
+          END
+        ) OVER (
+          PARTITION BY municipality_name
+          ORDER BY answered_at, id
+          ROWS UNBOUNDED PRECEDING
+        ) AS grp_id
+      FROM mode_a_ordered
+    )
+  `;
+}
+
+function buildModeAEligibleCitiesCteSql(
+  regionFilter: ReturnType<typeof sql> = sql``,
+) {
+  return sql`
+    eligible_cities AS MATERIALIZED (
+      SELECT
+        name,
+        COUNT(DISTINCT prefecture)::int AS expected_count,
+        CASE
+          WHEN bool_or(difficulty = 'expert') THEN 'expert'
+          WHEN bool_or(difficulty = 'hard') THEN 'hard'
+          WHEN bool_or(difficulty = 'medium') THEN 'medium'
+          ELSE 'easy'
+        END AS rep_difficulty
+      FROM municipality_master
+      WHERE difficulty IN ('easy', 'medium', 'hard', 'expert')
+        AND ${notSameNameSql}
+        AND ${notTokyoSpecialWardSql}
+        ${regionFilter}
+      GROUP BY name
+    )
+  `;
+}
+
+function mapModeASummaryRow(row?: ModeASummaryCteRow): ModeASummaryAggregate {
+  if (!row) {
+    return {
+      totalA: 0,
+      correctA: 0,
+      prevTotalA: 0,
+      prevCorrectA: 0,
+      modeAClearedCount: 0,
+      prevModeAClearedCount: 0,
+      clearedByDifficulty: new Map(),
+    };
   }
-  return db
-    .select({
-      municipalityName: municipalityQuizResults.municipalityName,
-      answeredAt: municipalityQuizResults.answeredAt,
-      isCorrect: municipalityQuizResults.isCorrect,
-    })
-    .from(municipalityQuizResults)
-    .where(and(...modeAWhere))
-    .orderBy(municipalityQuizResults.answeredAt);
+  const clearedByDifficulty = new Map<string, number>();
+  const diffCounts: ReadonlyArray<readonly [string, number]> = [
+    ['easy', Number(row.cleared_easy)],
+    ['medium', Number(row.cleared_medium)],
+    ['hard', Number(row.cleared_hard)],
+    ['expert', Number(row.cleared_expert)],
+  ];
+  for (const [diff, cnt] of diffCounts) {
+    if (cnt > 0) clearedByDifficulty.set(diff, cnt);
+  }
+  return {
+    totalA: Number(row.total_a),
+    correctA: Number(row.correct_a),
+    prevTotalA: Number(row.prev_total_a),
+    prevCorrectA: Number(row.prev_correct_a),
+    modeAClearedCount: Number(row.mode_a_cleared_count),
+    prevModeAClearedCount: Number(row.prev_mode_a_cleared_count),
+    clearedByDifficulty,
+  };
+}
+
+async function executeModeASummaryCte(
+  userId: string,
+  todayStart: Date,
+): Promise<ModeASummaryAggregate> {
+  const todayStartUtc = sql`(${todayStart.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
+  const rows = await db.execute<ModeASummaryCteRow>(sql`
+    WITH ${buildModeAGroupedCteSql(userId)},
+    mode_a_questions AS (
+      SELECT
+        municipality_name,
+        grp_id,
+        COUNT(*)::int AS row_count,
+        bool_and(is_correct) AS all_correct,
+        COUNT(*) FILTER (WHERE answered_at < ${todayStartUtc})::int AS prev_row_count,
+        bool_and(is_correct) FILTER (WHERE answered_at < ${todayStartUtc}) AS prev_all_correct
+      FROM mode_a_grouped
+      GROUP BY municipality_name, grp_id
+    ),
+    ${buildModeAEligibleCitiesCteSql()}
+    SELECT
+      COUNT(*)::int AS total_a,
+      COUNT(*) FILTER (WHERE q.all_correct)::int AS correct_a,
+      COUNT(*) FILTER (WHERE q.prev_row_count > 0)::int AS prev_total_a,
+      COUNT(*) FILTER (WHERE q.prev_row_count > 0 AND q.prev_all_correct)::int AS prev_correct_a,
+      COUNT(DISTINCT q.municipality_name) FILTER (
+        WHERE ec.name IS NOT NULL AND q.all_correct AND q.row_count >= ec.expected_count
+      )::int AS mode_a_cleared_count,
+      COUNT(DISTINCT q.municipality_name) FILTER (
+        WHERE ec.name IS NOT NULL AND q.prev_row_count >= ec.expected_count AND q.prev_all_correct
+      )::int AS prev_mode_a_cleared_count,
+      COUNT(DISTINCT q.municipality_name) FILTER (
+        WHERE ec.rep_difficulty = 'easy' AND q.all_correct AND q.row_count >= ec.expected_count
+      )::int AS cleared_easy,
+      COUNT(DISTINCT q.municipality_name) FILTER (
+        WHERE ec.rep_difficulty = 'medium' AND q.all_correct AND q.row_count >= ec.expected_count
+      )::int AS cleared_medium,
+      COUNT(DISTINCT q.municipality_name) FILTER (
+        WHERE ec.rep_difficulty = 'hard' AND q.all_correct AND q.row_count >= ec.expected_count
+      )::int AS cleared_hard,
+      COUNT(DISTINCT q.municipality_name) FILTER (
+        WHERE ec.rep_difficulty = 'expert' AND q.all_correct AND q.row_count >= ec.expected_count
+      )::int AS cleared_expert
+    FROM mode_a_questions q
+    LEFT JOIN eligible_cities ec ON ec.name = q.municipality_name
+  `);
+  return mapModeASummaryRow(Array.from(rows)[0]);
+}
+
+function fetchModeASummaryAggregate(
+  userId: string,
+  todayStart: Date,
+): Promise<ModeASummaryAggregate> {
+  const cacheKey = `${userId}:${todayStart.getTime()}`;
+  return getOrFetchModeASummaryAggregate(cacheKey, () =>
+    executeModeASummaryCte(userId, todayStart),
+  );
 }
 
 function countCityModeAQuestions(
@@ -202,17 +358,6 @@ export function aggregateModeARepDifficultyCounts(
   return counts;
 }
 
-function countKnownModeACities(
-  cityNames: ReadonlySet<string>,
-  repDifficulties: ReadonlyMap<string, string>,
-): number {
-  let matched = 0;
-  for (const name of cityNames) {
-    if (repDifficulties.has(name)) matched += 1;
-  }
-  return matched;
-}
-
 interface SummaryCalculationInput {
   totalA: number;
   correctA: number;
@@ -257,35 +402,23 @@ function buildModeCompletion(clearedCount: number, totalMunicipalities: number):
 export async function getDashboardSummaryWithCompletions(userId: string) {
   const todayStart = getJSTStartOfToday();
 
-  const [summaryRow, modeARows, totalSlots, totalSlotsD, modeAMetadata] = await Promise.all([
+  const [summaryRow, modeASummary, totalSlots, totalSlotsD, modeAMetadata] = await Promise.all([
     fetchConsolidatedSummaryRow(userId, todayStart),
-    fetchModeAHistoryRows(userId),
+    fetchModeASummaryAggregate(userId, todayStart),
     getMasterPoolSize('all'),
     getMasterPoolSize('D', '全国'),
     fetchModeACityMetadata(),
   ]);
 
-  const todayStartMs = todayStart.getTime();
-  const prevModeARows = modeARows.filter((r) => r.answeredAt.getTime() < todayStartMs);
-
-  const modeACurrent = countModeAQuestions(modeARows);
-  const modeAPrev = countModeAQuestions(prevModeARows);
-
-  const clearedACurrent = getModeAClearedCityNames(modeARows, modeAMetadata.expectedCounts);
-  const clearedAPrev = getModeAClearedCityNames(prevModeARows, modeAMetadata.expectedCounts);
-
   const totalSlotsA = modeAMetadata.repDifficulties.size;
-  const modeAClearedCount = countKnownModeACities(clearedACurrent, modeAMetadata.repDifficulties);
-  const prevModeAClearedCount = countKnownModeACities(clearedAPrev, modeAMetadata.repDifficulties);
-
-  const completionA = buildModeCompletion(modeAClearedCount, totalSlotsA);
+  const completionA = buildModeCompletion(modeASummary.modeAClearedCount, totalSlotsA);
   const completionD = buildModeCompletion(summaryRow.modeDCleared, totalSlotsD);
-  const prevConquestRateA = totalSlotsA > 0 ? prevModeAClearedCount / totalSlotsA : 0;
+  const prevConquestRateA = totalSlotsA > 0 ? modeASummary.prevModeAClearedCount / totalSlotsA : 0;
   const prevConquestRateD = totalSlotsD > 0 ? summaryRow.prevModeDCleared / totalSlotsD : 0;
 
   const current = calculateSummarySnapshot({
-    totalA: modeACurrent.totalA,
-    correctA: modeACurrent.correctA,
+    totalA: modeASummary.totalA,
+    correctA: modeASummary.correctA,
     totalNonA: summaryRow.totalNonA,
     correctNonA: summaryRow.correctNonA,
     studied: summaryRow.studied,
@@ -296,8 +429,8 @@ export async function getDashboardSummaryWithCompletions(userId: string) {
   });
 
   const prev = calculateSummarySnapshot({
-    totalA: modeAPrev.totalA,
-    correctA: modeAPrev.correctA,
+    totalA: modeASummary.prevTotalA,
+    correctA: modeASummary.prevCorrectA,
     totalNonA: summaryRow.prevTotalNonA,
     correctNonA: summaryRow.prevCorrectNonA,
     studied: summaryRow.prevStudied,
@@ -963,9 +1096,47 @@ async function fetchModeATotalRepCounts(
   return promise;
 }
 
-async function fetchModeACityExpectedCounts(): Promise<Map<string, number>> {
-  const { expectedCounts } = await fetchModeACityMetadata();
-  return expectedCounts;
+async function fetchModeAClearedByDifficultyCte(
+  userId: string,
+  region: string,
+  useRegion: boolean,
+  asOf?: Date,
+): Promise<Map<string, number>> {
+  const asOfCond = asOf
+    ? sql`AND answered_at < (${asOf.toISOString()}::timestamptz AT TIME ZONE 'UTC')`
+    : sql``;
+  const regionQuizCond = useRegion
+    ? sql`AND municipality_name IN (SELECT name FROM municipality_master WHERE region = ${region})`
+    : sql``;
+  const regionMasterCond = useRegion
+    ? sql`AND name IN (SELECT name FROM municipality_master WHERE region = ${region})`
+    : sql``;
+
+  const rows = await db.execute<{ difficulty: string; cleared_count: number }>(sql`
+    WITH ${buildModeAGroupedCteSql(userId, sql`${asOfCond} ${regionQuizCond}`)},
+    mode_a_questions AS (
+      SELECT
+        municipality_name,
+        grp_id,
+        COUNT(*)::int AS row_count,
+        bool_and(is_correct) AS all_correct
+      FROM mode_a_grouped
+      GROUP BY municipality_name, grp_id
+    ),
+    ${buildModeAEligibleCitiesCteSql(regionMasterCond)}
+    SELECT
+      ec.rep_difficulty AS difficulty,
+      COUNT(DISTINCT q.municipality_name)::int AS cleared_count
+    FROM mode_a_questions q
+    INNER JOIN eligible_cities ec ON ec.name = q.municipality_name
+    WHERE q.all_correct
+      AND q.row_count >= ec.expected_count
+    GROUP BY ec.rep_difficulty
+  `);
+
+  return new Map<string, number>(
+    Array.from(rows).map((r) => [String(r.difficulty), Number(r.cleared_count)]),
+  );
 }
 
 async function fetchModeARepCounts(
@@ -974,14 +1145,18 @@ async function fetchModeARepCounts(
   useRegion: boolean,
   asOf?: Date,
 ) {
-  const [{ repDifficulties, totalRepCounts }, modeARows, expectedCounts] = await Promise.all([
-    fetchModeATotalRepCounts(region, useRegion),
-    fetchModeAHistoryRows(userId, asOf),
-    fetchModeACityExpectedCounts(),
-  ]);
+  if (!useRegion && !asOf && hasActiveModeASummaryCache()) {
+    const [{ totalRepCounts }, modeASummary] = await Promise.all([
+      fetchModeATotalRepCounts(region, false),
+      fetchModeASummaryAggregate(userId, getJSTStartOfToday()),
+    ]);
+    return { totalMap: totalRepCounts, clearedMap: modeASummary.clearedByDifficulty };
+  }
 
-  const clearedCityNames = getModeAClearedCityNames(modeARows, expectedCounts);
-  const clearedMap = aggregateModeARepDifficultyCounts(clearedCityNames, repDifficulties);
+  const [{ totalRepCounts }, clearedMap] = await Promise.all([
+    fetchModeATotalRepCounts(region, useRegion),
+    fetchModeAClearedByDifficultyCte(userId, region, useRegion, asOf),
+  ]);
 
   return { totalMap: totalRepCounts, clearedMap };
 }
