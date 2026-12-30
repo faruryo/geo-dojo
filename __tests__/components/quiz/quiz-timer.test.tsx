@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TIME_LIMIT_SEC, useQuizTimer } from '@/components/quiz/use-quiz-timer';
 import type { Question } from '@/components/quiz/use-quiz-session';
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 
 (globalThis as unknown as Record<string, boolean>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -34,11 +35,18 @@ function Probe({
   qIdx,
   armed,
   feedback = 'idle',
-}: Readonly<{ question: Question; qIdx: number; armed: boolean; feedback?: 'idle' | 'correct' | 'incorrect' }>) {
+  modeDMapError = null,
+}: Readonly<{
+  question: Question;
+  qIdx: number;
+  armed: boolean;
+  feedback?: 'idle' | 'correct' | 'incorrect';
+  modeDMapError?: MapLoadErrorReason | null;
+}>) {
   const r = useQuizTimer({
     currentQuestion: question,
     feedback,
-    modeDFailed: false,
+    modeDMapError,
     qIdx,
     onTimeout: () => {
       timeouts += 1;
@@ -58,9 +66,22 @@ function Probe({
 let host: HTMLDivElement;
 let root: Root;
 
-function render(qIdx: number, armed: boolean, feedback: 'idle' | 'correct' | 'incorrect' = 'idle') {
+function render(
+  qIdx: number,
+  armed: boolean,
+  feedback: 'idle' | 'correct' | 'incorrect' = 'idle',
+  modeDMapError: MapLoadErrorReason | null = null,
+) {
   act(() => {
-    root.render(<Probe question={modeD(`q${qIdx}`)} qIdx={qIdx} armed={armed} feedback={feedback} />);
+    root.render(
+      <Probe
+        question={modeD(`q${qIdx}`)}
+        qIdx={qIdx}
+        armed={armed}
+        feedback={feedback}
+        modeDMapError={modeDMapError}
+      />,
+    );
   });
 }
 
@@ -199,5 +220,31 @@ describe('useQuizTimer', () => {
     });
 
     expect(stopSeCalls).toBe(1);
+  });
+
+  it('modeDMapError が transient / fatal の間はカウントダウンが一時停止しタイムアウトしない', () => {
+    render(0, true, 'idle', 'transient');
+    tick(TIME_LIMIT_SEC + 5);
+
+    expect(timeLeft).toBe(TIME_LIMIT_SEC);
+    expect(timeouts).toBe(0);
+
+    render(0, true, 'idle', 'fatal');
+    tick(TIME_LIMIT_SEC + 5);
+
+    expect(timeLeft).toBe(TIME_LIMIT_SEC);
+    expect(timeouts).toBe(0);
+  });
+
+  it('transient エラーから再試行で modeDMapError が null に戻るとカウントダウンが再開する', () => {
+    render(0, true, 'idle', 'transient');
+    tick(10);
+    expect(timeLeft).toBe(TIME_LIMIT_SEC);
+
+    render(0, true, 'idle', null);
+    tick(4);
+
+    expect(timeLeft).toBe(TIME_LIMIT_SEC - 4);
+    expect(timeouts).toBe(0);
   });
 });

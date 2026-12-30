@@ -4,6 +4,7 @@ import { getCurrentUserId } from '@/lib/auth/current-user';
 import { getQueryClient } from '@/lib/get-query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { safeDehydrateWithTimeout } from '@/lib/dashboard/prefetch-helpers';
+import { runWithModeASummaryCache } from '@/lib/db/queries/mode-a-request-cache';
 import {
   getDashboardSummaryData,
   getDifficultyProgressData,
@@ -26,28 +27,30 @@ export async function getAnalyticsDehydratedState(): Promise<DehydratedState | n
 
   const queryClient = getQueryClient();
 
-  const prefetchAll = Promise.all([
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.dashboard.difficulty('all', '全国'),
-      queryFn: () => getDifficultyProgressData(userId, { mode: 'all', region: '全国' }),
-    }),
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.dashboard.trend('all', 'all', '全国'),
-      queryFn: () => getAccuracyTrendData(userId, { period: 'all', mode: 'all', region: '全国' }),
-    }),
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.dashboard.completionTrend('all', 'all', '全国'),
-      queryFn: () => getCompletionTrendData(userId, { period: 'all', mode: 'all', region: '全国' }),
-    }),
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.dashboard.weakness('all', 'all', '全国'),
-      queryFn: () => getWeaknessRankingData(userId, { period: 'all', mode: 'all', region: '全国' }),
-    }),
-    queryClient.prefetchQuery({
-      queryKey: queryKeys.dashboard.summary(),
-      queryFn: () => getDashboardSummaryData(userId),
-    }),
-  ]);
+  const prefetchAll = runWithModeASummaryCache(() =>
+    Promise.all([
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.dashboard.difficulty('all', '全国'),
+        queryFn: () => getDifficultyProgressData(userId, { mode: 'all', region: '全国' }),
+      }),
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.dashboard.trend('all', 'all', '全国'),
+        queryFn: () => getAccuracyTrendData(userId, { period: 'all', mode: 'all', region: '全国' }),
+      }),
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.dashboard.completionTrend('all', 'all', '全国'),
+        queryFn: () => getCompletionTrendData(userId, { period: 'all', mode: 'all', region: '全国' }),
+      }),
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.dashboard.weakness('all', 'all', '全国'),
+        queryFn: () => getWeaknessRankingData(userId, { period: 'all', mode: 'all', region: '全国' }),
+      }),
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.dashboard.summary(),
+        queryFn: () => getDashboardSummaryData(userId),
+      }),
+    ]),
+  );
 
   return safeDehydrateWithTimeout(queryClient, prefetchAll);
 }

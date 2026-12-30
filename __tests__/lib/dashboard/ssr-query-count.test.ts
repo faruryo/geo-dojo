@@ -130,13 +130,13 @@ describe('SSR SQL query count regression', () => {
     expect(sqlQueryCount).toBe(4);
   });
 
-  it('Analytics SSR (/analytics) executes <= 11 queries cold and exactly 8 queries warm', async () => {
+  it('Analytics SSR (/analytics) executes <= 10 queries cold and exactly 7 queries warm', async () => {
     await getAnalyticsDehydratedState();
-    expect(sqlQueryCount).toBeLessThanOrEqual(11);
+    expect(sqlQueryCount).toBeLessThanOrEqual(10);
 
     sqlQueryCount = 0;
     await getAnalyticsDehydratedState();
-    expect(sqlQueryCount).toBe(8);
+    expect(sqlQueryCount).toBe(7);
   });
 
   it('clearMasterQueryCache resets master caches so subsequent calls re-query master', async () => {

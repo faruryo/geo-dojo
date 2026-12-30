@@ -9,6 +9,7 @@ import {
   type PreparedFeature,
 } from '@vnedyalk0v/react19-simple-maps';
 import type { Topology } from 'topojson-specification';
+import { loadJapanTopology } from '@/lib/map/map-loaders';
 
 interface MiniJapanMapProps {
   highlight?: string;
@@ -20,7 +21,15 @@ export function MiniJapanMap({ highlight, showZoomFrame }: MiniJapanMapProps) {
   const [topology, setTopology] = useState<Topology | null>(null);
 
   useEffect(() => {
-    fetch('/japan.topojson').then((r) => r.json()).then(setTopology).catch(console.error);
+    let cancelled = false;
+    void loadJapanTopology()
+      .then((data) => {
+        if (!cancelled) setTopology(data);
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (!topology) {

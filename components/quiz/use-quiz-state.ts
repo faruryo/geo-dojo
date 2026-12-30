@@ -1,11 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MapLoadErrorReason } from '@/lib/map/map-loaders';
 import type { QuestionSaveMeta, QuizResultEntry } from '@/lib/quiz/quiz-session-core';
 import { completionSeEvent, playSe } from '@/lib/quiz/sound-effects';
 import { calculateStreak } from '@/lib/quiz/streak';
 
 export type FeedbackState = 'idle' | 'correct' | 'incorrect';
+
+export function nextModeDMapErrorOnAdvance(
+  current: MapLoadErrorReason | null,
+): MapLoadErrorReason | null {
+  return current === 'fatal' ? 'fatal' : null;
+}
 
 export type QuizCompleteHandler = (
   results: QuizResultEntry[],
@@ -46,7 +53,8 @@ export function useQuizState(
   const [feedback, setFeedback] = useState<FeedbackState>('idle');
   const [results, setResults] = useState<QuizResultEntry[]>([]);
   const [currentStreak, setCurrentStreak] = useState(0);
-  const [modeDFailed, setModeDFailed] = useState(false);
+  const [modeDMapError, setModeDMapError] = useState<MapLoadErrorReason | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const selection = useSelectionState();
   const completedRef = useRef(false);
   const startTimeRef = useRef<number>(Date.now());
@@ -60,7 +68,7 @@ export function useQuizState(
       setFeedback('idle');
       setCurrentStreak(calculateStreak(updatedResults));
       selection.resetSelection();
-      setModeDFailed(false);
+      setModeDMapError(nextModeDMapErrorOnAdvance);
       const nextIdx = qIdx + 1;
       if (nextIdx >= totalQuestions) {
         if (!completedRef.current) {
@@ -83,8 +91,10 @@ export function useQuizState(
     setResults,
     currentStreak,
     setCurrentStreak,
-    modeDFailed,
-    setModeDFailed,
+    modeDMapError,
+    setModeDMapError,
+    retryNonce,
+    setRetryNonce,
     ...selection,
     startTimeRef,
     advanceQuestion,

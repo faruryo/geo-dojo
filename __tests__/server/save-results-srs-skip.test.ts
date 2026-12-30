@@ -1,53 +1,42 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEST_USER_ID } from './save-results-test-mocks';
 
-vi.mock('server-only', () => ({}));
+interface UpsertInput {
+  municipalityCode: string;
+  municipalityName: string;
+  prefecture: string;
+  mode: string;
+  isCorrect: boolean;
+}
 
-vi.mock('@/lib/auth/current-user', () => ({
-  requireUserId: () => Promise.resolve('user-123'),
-}));
-
-vi.mock('@/lib/quiz/rate-limit', () => ({
-  checkRateLimit: () => true,
-}));
-
-const mockUpsert = vi.fn<
-  (
-    userId: string,
-    input: {
-      municipalityCode: string;
-      municipalityName: string;
-      prefecture: string;
-      mode: string;
-      isCorrect: boolean;
-    },
-  ) => Promise<'updated' | 'skipped'>
+const mockUpsert = vi.fn<(userId: string, input: UpsertInput) => Promise<'updated' | 'skipped'>>();
+const mockUpsertBatch = vi.fn<
+  (userId: string, inputs: UpsertInput[], client: unknown, now?: Date) => Promise<string[]>
 >();
+
 vi.mock('@/lib/quiz/srs/record-service', () => ({
-  upsertSrsRecord: (
+  upsertSrsRecord: (userId: string, input: UpsertInput) => mockUpsert(userId, input),
+  upsertSrsRecordsBatch: (
     userId: string,
-    input: {
-      municipalityCode: string;
-      municipalityName: string;
-      prefecture: string;
-      mode: string;
-      isCorrect: boolean;
-    },
-  ) => mockUpsert(userId, input),
+    inputs: UpsertInput[],
+    client: unknown,
+    now?: Date,
+  ) => mockUpsertBatch(userId, inputs, client, now),
 }));
 
 interface MasterRow {
   code: string;
   name: string;
   prefecture: string;
+  isEligible: boolean;
 }
 
-const HAKODATE: MasterRow = { code: '01202', name: '函館市', prefecture: '北海道' };
-const DATE_HOKKAIDO: MasterRow = { code: '01233', name: '伊達市', prefecture: '北海道' };
-const DATE_FUKUSHIMA: MasterRow = { code: '07213', name: '伊達市', prefecture: '福島県' };
+const HAKODATE: MasterRow = { code: '01202', name: '函館市', prefecture: '北海道', isEligible: true };
+const DATE_HOKKAIDO: MasterRow = { code: '01233', name: '伊達市', prefecture: '北海道', isEligible: true };
+const DATE_FUKUSHIMA: MasterRow = { code: '07213', name: '伊達市', prefecture: '福島県', isEligible: true };
 const ALL_MASTER_ROWS: MasterRow[] = [HAKODATE, DATE_HOKKAIDO, DATE_FUKUSHIMA];
 
 let currentMasterLookupRows: MasterRow[] = [HAKODATE];
-let currentExpectedPrefectureRows: Array<{ prefecture: string }> = [{ prefecture: '北海道' }];
 
 const mockTxInsertValues = vi.fn<(values: unknown) => Promise<void>>(() => Promise.resolve());
 const mockDbInsertValues = vi.fn<(values: unknown) => Promise<void>>(() => Promise.resolve());
@@ -66,13 +55,8 @@ vi.mock('@/lib/db', () => ({
         });
       },
     }),
-    selectDistinct: () => ({
-      from: () => ({
-        where: () => Promise.resolve(currentExpectedPrefectureRows),
-      }),
-    }),
     insert: () => ({ values: mockDbInsertValues }),
-    transaction: (cb: (client: unknown) => Promise<void>) => cb(tx),
+    transaction: <T>(cb: (client: unknown) => Promise<T>) => cb(tx),
   },
 }));
 
@@ -89,42 +73,59 @@ const input = {
   isCorrect: true,
 };
 
+function resetMocks() {
+  currentMasterLookupRows = [HAKODATE];
+  mockUpsert.mockReset();
+  mockUpsertBatch.mockReset();
+  mockTxInsertValues.mockClear();
+  mockDbInsertValues.mockClear();
+}
+
+function expectBatchCanonicalPersistence(expectedRows: Array<Record<string, unknown>>) {
+  const matchers = expectedRows.map((row) => expect.objectContaining(row));
+  expect(mockTxInsertValues).toHaveBeenCalledTimes(1);
+  expect(mockTxInsertValues).toHaveBeenCalledWith(matchers);
+  expect(mockUpsertBatch).toHaveBeenCalledTimes(1);
+  expect(mockUpsertBatch).toHaveBeenCalledWith(TEST_USER_ID, matchers, tx, expect.any(Date));
+}
+
+function expectSingleCanonicalPersistence(expectedRow: Record<string, unknown>) {
+  expect(mockDbInsertValues).toHaveBeenCalledTimes(1);
+  expect(mockDbInsertValues).toHaveBeenCalledWith(expect.objectContaining(expectedRow));
+  expect(mockUpsert).toHaveBeenCalledTimes(1);
+  expect(mockUpsert).toHaveBeenCalledWith(TEST_USER_ID, expect.objectContaining(expectedRow));
+}
+
 describe('saveMunicipalityQuizResults — 同日ガードのスキップ報告', () => {
-  beforeEach(() => {
-    currentMasterLookupRows = [HAKODATE];
-    currentExpectedPrefectureRows = [{ prefecture: '北海道' }];
-    mockUpsert.mockReset();
-    mockTxInsertValues.mockClear();
-    mockDbInsertValues.mockClear();
-  });
+  beforeEach(resetMocks);
 
   it('SRS 更新が同日ガードでスキップされたコードを srsSkippedCodes で返す', async () => {
-    mockUpsert.mockResolvedValueOnce('skipped');
+    mockUpsertBatch.mockResolvedValueOnce(['01202']);
     await expect(saveMunicipalityQuizResults([input])).resolves.toEqual({
       quizPersisted: true,
       srsPersisted: true,
       srsSkippedCodes: ['01202'],
     });
+    expect(mockUpsertBatch).toHaveBeenCalledTimes(1);
+    expect(mockUpsertBatch).toHaveBeenCalledWith(TEST_USER_ID, [input], tx, expect.any(Date));
   });
 
   it('SRS を更新したコードは srsSkippedCodes に含めない', async () => {
-    mockUpsert.mockResolvedValueOnce('updated');
+    mockUpsertBatch.mockResolvedValueOnce([]);
     await expect(saveMunicipalityQuizResults([input])).resolves.toEqual({
       quizPersisted: true,
       srsPersisted: true,
       srsSkippedCodes: [],
     });
+    expect(mockUpsertBatch).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('saveMunicipalityQuizResults / saveMunicipalityQuizResult — マスタ正準化', () => {
   beforeEach(() => {
-    currentMasterLookupRows = [HAKODATE];
-    currentExpectedPrefectureRows = [{ prefecture: '北海道' }];
-    mockUpsert.mockReset();
+    resetMocks();
     mockUpsert.mockResolvedValue('updated');
-    mockTxInsertValues.mockClear();
-    mockDbInsertValues.mockClear();
+    mockUpsertBatch.mockResolvedValue([]);
   });
 
   it.each(['B', 'C', 'D'] as const)(
@@ -140,25 +141,15 @@ describe('saveMunicipalityQuizResults / saveMunicipalityQuizResult — マスタ
         },
       ]);
 
-      expect(mockTxInsertValues).toHaveBeenCalledTimes(1);
-      const insertedRows = mockTxInsertValues.mock.calls[0][0] as Array<Record<string, unknown>>;
-      expect(insertedRows).toHaveLength(1);
-      expect(insertedRows[0]).toMatchObject({
-        municipalityCode: '01202',
-        municipalityName: '函館市',
-        prefecture: '北海道',
-        mode,
-        isCorrect: true,
-      });
-
-      expect(mockUpsert).toHaveBeenCalledTimes(1);
-      expect(mockUpsert.mock.calls[0][1]).toMatchObject({
-        municipalityCode: '01202',
-        municipalityName: '函館市',
-        prefecture: '北海道',
-        mode,
-        isCorrect: true,
-      });
+      expectBatchCanonicalPersistence([
+        {
+          municipalityCode: '01202',
+          municipalityName: '函館市',
+          prefecture: '北海道',
+          mode,
+          isCorrect: true,
+        },
+      ]);
     },
   );
 
@@ -173,17 +164,7 @@ describe('saveMunicipalityQuizResults / saveMunicipalityQuizResult — マスタ
         isCorrect: false,
       });
 
-      expect(mockDbInsertValues).toHaveBeenCalledTimes(1);
-      expect(mockDbInsertValues.mock.calls[0][0]).toMatchObject({
-        municipalityCode: '01202',
-        municipalityName: '函館市',
-        prefecture: '北海道',
-        mode,
-        isCorrect: false,
-      });
-
-      expect(mockUpsert).toHaveBeenCalledTimes(1);
-      expect(mockUpsert.mock.calls[0][1]).toMatchObject({
+      expectSingleCanonicalPersistence({
         municipalityCode: '01202',
         municipalityName: '函館市',
         prefecture: '北海道',
@@ -204,30 +185,19 @@ describe('saveMunicipalityQuizResults / saveMunicipalityQuizResult — マスタ
       },
     ]);
 
-    expect(mockTxInsertValues).toHaveBeenCalledTimes(1);
-    const insertedRows = mockTxInsertValues.mock.calls[0][0] as Array<Record<string, unknown>>;
-    expect(insertedRows).toHaveLength(1);
-    expect(insertedRows[0]).toMatchObject({
-      municipalityCode: '01202',
-      municipalityName: '函館市',
-      prefecture: '北海道',
-      mode: 'A',
-      isCorrect: false,
-    });
-
-    expect(mockUpsert).toHaveBeenCalledTimes(1);
-    expect(mockUpsert.mock.calls[0][1]).toMatchObject({
-      municipalityCode: '01202',
-      municipalityName: '函館市',
-      prefecture: '北海道',
-      mode: 'A',
-      isCorrect: false,
-    });
+    expectBatchCanonicalPersistence([
+      {
+        municipalityCode: '01202',
+        municipalityName: '函館市',
+        prefecture: '北海道',
+        mode: 'A',
+        isCorrect: false,
+      },
+    ]);
   });
 
   it('saveMunicipalityQuizResults (Mode A 複数県の同名市) で各コードに対応するマスタの都道府県を保持して保存する', async () => {
     currentMasterLookupRows = [DATE_HOKKAIDO, DATE_FUKUSHIMA];
-    currentExpectedPrefectureRows = [{ prefecture: '北海道' }, { prefecture: '福島県' }];
 
     await saveMunicipalityQuizResults([
       {
@@ -246,31 +216,10 @@ describe('saveMunicipalityQuizResults / saveMunicipalityQuizResult — マスタ
       },
     ]);
 
-    expect(mockTxInsertValues).toHaveBeenCalledTimes(1);
-    const insertedRows = mockTxInsertValues.mock.calls[0][0] as Array<Record<string, unknown>>;
-    expect(insertedRows).toHaveLength(2);
-    expect(insertedRows[0]).toMatchObject({
-      municipalityCode: '01233',
-      municipalityName: '伊達市',
-      prefecture: '北海道',
-    });
-    expect(insertedRows[1]).toMatchObject({
-      municipalityCode: '07213',
-      municipalityName: '伊達市',
-      prefecture: '福島県',
-    });
-
-    expect(mockUpsert).toHaveBeenCalledTimes(2);
-    expect(mockUpsert.mock.calls[0][1]).toMatchObject({
-      municipalityCode: '01233',
-      municipalityName: '伊達市',
-      prefecture: '北海道',
-    });
-    expect(mockUpsert.mock.calls[1][1]).toMatchObject({
-      municipalityCode: '07213',
-      municipalityName: '伊達市',
-      prefecture: '福島県',
-    });
+    expectBatchCanonicalPersistence([
+      { municipalityCode: '01233', municipalityName: '伊達市', prefecture: '北海道' },
+      { municipalityCode: '07213', municipalityName: '伊達市', prefecture: '福島県' },
+    ]);
   });
 
   it('saveMunicipalityQuizResults (Mode A) でマスタ名と不一致の municipalityName は引き続き拒否する', async () => {
@@ -287,7 +236,7 @@ describe('saveMunicipalityQuizResults / saveMunicipalityQuizResult — マスタ
     ).rejects.toThrow('Input municipalityName does not match master canonical name');
 
     expect(mockTxInsertValues).not.toHaveBeenCalled();
-    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(mockUpsertBatch).not.toHaveBeenCalled();
   });
 
   it('saveMunicipalityQuizResult でマスタにないコードは拒否し保存しない', async () => {

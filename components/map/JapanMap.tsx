@@ -12,12 +12,14 @@ import { Plus, Minus, RotateCcw } from 'lucide-react';
 
 import { useCanHover } from '@/lib/hooks/useCanHover';
 import { calculateFocusTransform } from '@/lib/map/autofocus-bounds';
+import { loadJapanTopology } from '@/lib/map/map-loaders';
 import {
   JAPAN_PROJECTION_CENTER,
   JAPAN_PROJECTION_SCALE,
   JAPAN_VIEWBOX_HEIGHT,
   JAPAN_VIEWBOX_WIDTH,
 } from '@/lib/map/japan-projection';
+import { MapErrorPanel } from './map-error-panel';
 
 /** マウスでのパン開始閾値（px） */
 const PAN_SLOP_MOUSE_PX = 8;
@@ -44,6 +46,8 @@ export function JapanMap({
   qIdx,
 }: JapanMapProps) {
   const [topology, setTopology] = useState<Topology | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
 
@@ -84,8 +88,20 @@ export function JapanMap({
   }
 
   useEffect(() => {
-    fetch('/japan.topojson').then((r) => r.json()).then(setTopology).catch(console.error);
-  }, []);
+    let cancelled = false;
+    setLoadError(false);
+    void loadJapanTopology()
+      .then((data) => {
+        if (!cancelled) setTopology(data);
+      })
+      .catch((err: unknown) => {
+        console.error('JapanMap load error:', err);
+        if (!cancelled) setLoadError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [retryNonce]);
 
   // ── Autofocus to correct + wrong prefectures on incorrect feedback (B006) ──
   useEffect(() => {
@@ -235,6 +251,18 @@ export function JapanMap({
   function zoomIn()  { setScale((s) => Math.min(8, s * 2)); }
   function zoomOut() { setScale((s) => Math.max(1, s / 2)); }
   function reset()   { setScale(1); setTranslate({ x: 0, y: 0 }); }
+
+  if (loadError) {
+    return (
+      <MapErrorPanel
+        reason="transient"
+        onRetry={() => {
+          setLoadError(false);
+          setRetryNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
 
   if (!topology) {
     return <div className="w-full h-full bg-muted animate-pulse" />;
