@@ -242,3 +242,89 @@ describe('createReviewOutcomeFlow — 古い応答の破棄（FR-009）', () => 
     expect(states.map((s) => s.status)).toEqual(['loading']);
   });
 });
+
+describe('createReviewOutcomeFlow — preSnapshot 引き渡し', () => {
+  it('preSnapshot を渡すと startBatch で fetchSnapshot を呼ばず、complete 時の 1 回だけで成果を組み立てる', async () => {
+    const fetchSnapshot = vi.fn<SnapshotFetcher>((keys) => Promise.resolve(snapshotOf(keys, true)));
+    const { flow, states } = setup(fetchSnapshot);
+
+    const pre = snapshotOf(
+      [
+        { municipalityCode: '01202', mode: 'B' },
+        { municipalityCode: '01203', mode: 'B' },
+      ],
+      false,
+    );
+    expect(await flow.startBatch(questions, pre)).toBe(true);
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+
+    await flow.complete(results, fullMeta);
+    expect(fetchSnapshot).toHaveBeenCalledTimes(1);
+    expect(states.map((s) => s.status)).toEqual(['loading', 'ready']);
+    const ready = states.at(-1);
+    expect(ready?.status === 'ready' && ready.outcome.summary).toEqual({
+      graduated: 0,
+      continuing: 2,
+      saveFailed: 0,
+    });
+  });
+
+  it('preSnapshot 付き startBatch でも先行する非同期 startBatch を seq ガードで無効化する', async () => {
+    const preA = deferred<SrsSnapshotEntry[]>();
+    const fetchSnapshot = vi.fn<SnapshotFetcher>((keys) => {
+      if (fetchSnapshot.mock.calls.length === 1) return preA.promise;
+      return Promise.resolve(snapshotOf(keys, true));
+    });
+    const { flow, states } = setup(fetchSnapshot);
+
+    const startA = flow.startBatch([q1]);
+    const preB = snapshotOf([{ municipalityCode: '01203', mode: 'B' }], false);
+    expect(await flow.startBatch([q2], preB)).toBe(true);
+
+    preA.resolve(snapshotOf([{ municipalityCode: '01202', mode: 'B' }], false));
+    expect(await startA).toBe(false);
+
+    await flow.complete([resultFor(q2)], [metaFor(q2, 0)]);
+    expect(states.map((s) => s.status)).toEqual(['loading', 'ready']);
+  });
+
+  it('preSnapshot 後に reset されると complete は unavailable になる', async () => {
+    const fetchSnapshot = vi.fn<SnapshotFetcher>((keys) => Promise.resolve(snapshotOf(keys, true)));
+    const { flow, last } = setup(fetchSnapshot);
+
+    await flow.startBatch(questions, snapshotOf([{ municipalityCode: '01202', mode: 'B' }], false));
+    flow.reset();
+    await flow.complete(results, fullMeta);
+
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    expect(last()).toBe('unavailable');
+  });
+
+  it('preSnapshot に必要キーが欠けていたら unavailable にフォールバックする', async () => {
+    const fetchSnapshot = vi.fn<SnapshotFetcher>((keys) => Promise.resolve(snapshotOf(keys, true)));
+    const { flow, states } = setup(fetchSnapshot);
+
+    // q2 のキーを欠落させる
+    const partialPre = snapshotOf([{ municipalityCode: '01202', mode: 'B' }], false);
+    await flow.startBatch(questions, partialPre);
+    await flow.complete(results, fullMeta);
+
+    expect(states.map((s) => s.status)).toEqual(['loading', 'unavailable']);
+  });
+
+  it('preSnapshot を渡してもキーが 100 件を超えるバッチは unavailable に倒す', async () => {
+    const many = Array.from({ length: 101 }, (_, i) => single(muni(String(10000 + i), `市${i}`)));
+    const spy = vi.fn<SnapshotFetcher>((keys) => Promise.resolve(snapshotOf(keys, true)));
+    const { flow, last } = setup(spy);
+
+    const pre = snapshotOf(
+      many.map((q) => ({ municipalityCode: q.municipality.code, mode: 'B' as const })),
+      false,
+    );
+    await flow.startBatch(many, pre);
+    await flow.complete(many.map(resultFor), many.map((q, i) => metaFor(q, i)));
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(last()).toBe('unavailable');
+  });
+});
