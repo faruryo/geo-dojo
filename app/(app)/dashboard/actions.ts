@@ -1,6 +1,7 @@
 'use server';
 
 import { requireUserId } from '@/lib/auth/current-user';
+import { checkRateLimit } from '@/lib/quiz/rate-limit';
 import {
   getDashboardSummaryData,
   getAccuracyTrendData,
@@ -36,6 +37,7 @@ export type {
 // 1. getDashboardSummary
 export async function getDashboardSummary() {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId, 'heavy')) throw new Error('Rate limit exceeded');
   return getDashboardSummaryData(userId);
 }
 
@@ -46,6 +48,7 @@ export async function getAccuracyTrend(params: {
   region: string;
 }) {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getAccuracyTrendData(userId, params);
 }
 
@@ -56,18 +59,21 @@ export async function getCompletionTrend(params: {
   region: string;
 }) {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getCompletionTrendData(userId, params);
 }
 
 // 3. getWeaknessRanking
 export async function getWeaknessRanking(opts?: WeaknessFilterOpts) {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getWeaknessRankingData(userId, opts);
 }
 
 // 4. getStreak
 export async function getStreak() {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getStreakData(userId);
 }
 
@@ -77,6 +83,7 @@ export async function getDifficultyProgress(params: {
   region: string;
 }) {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getDifficultyProgressData(userId, params);
 }
 
@@ -87,18 +94,21 @@ export async function getCompletionByMode(params: {
   asOf?: Date;
 }) {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getCompletionByModeData(userId, params);
 }
 
 // 7. getDueReviewSummary — 今日の復習サマリ（SRS 期日駆動）
 export async function getDueReviewSummary() {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getDueReviewSummaryData(userId);
 }
 
 // 8. getUpcomingReviewSchedule — 今後 N 日の日別復習予定件数
 export async function getUpcomingReviewSchedule(days = 7) {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getUpcomingReviewScheduleData(userId, days);
 }
 
@@ -107,11 +117,13 @@ export async function getReviewItemList(
   opts?: ReviewItemFilterOpts,
 ): Promise<ReviewItemListResult> {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getReviewItemListData(userId, opts);
 }
 
 // 10. getReviewModeBreakdown — モード別の復習中/定着済み件数（glanceable サマリ）
 export async function getReviewModeBreakdown(): Promise<ReviewModeBreakdownEntry[]> {
   const userId = await requireUserId();
+  if (!checkRateLimit(userId)) throw new Error('Rate limit exceeded');
   return getReviewModeBreakdownData(userId);
 }
